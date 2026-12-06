@@ -96,8 +96,8 @@ func TestSyncWithoutCredential(t *testing.T) {
 	}
 }
 
-// Two tasks overlap on one repo: each Sync must keep the other task's branch
-// (issue #71). Before the fix, fetch --prune deleted it.
+// Two tasks overlap on one repo: each Sync must keep the other task's branch.
+// Before the fix, fetch --prune deleted it.
 func TestOverlappingTasksKeepBranches(t *testing.T) {
 	origin, url := initOrigin(t)
 	m := NewManager(t.TempDir())

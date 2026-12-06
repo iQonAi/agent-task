@@ -25,7 +25,7 @@ const credentialHelper = `!f() { echo username=x-access-token; echo password=$` 
 // upstreamRefspec keeps upstream branches under refs/remotes/origin/, apart from
 // the task branches that AddWorktree creates under refs/heads/. A fetch --prune
 // then only removes refs that came from upstream, never a running task's
-// branch (issue #71).
+// branch.
 const upstreamRefspec = "+refs/heads/*:refs/remotes/origin/*"
 
 // UpstreamRef is the mirror's copy of an upstream branch.

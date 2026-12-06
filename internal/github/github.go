@@ -107,11 +107,12 @@ func parseIssue(jsonStr string) (prompt.Issue, error) {
 	return prompt.Issue{Number: raw.Number, Title: raw.Title, Body: raw.Body, URL: raw.URL}, nil
 }
 
-// Push pushes the feature branch using the token via a credential helper (never
-// in argv or written to .git/config). It pushes to the explicit repo URL rather
-// than the `origin` remote: mirrors made before issue #71 set
-// remote.origin.mirror=true, which rejects a single-branch refspec ("--mirror
-// can't be combined with refspecs"). All git runs hook-disabled (gitx).
+// Push pushes the feature branch from worktreeDir:
+//  1. Build the HTTPS URL of the repo.
+//  2. Pass the token in the environment to a one-shot credential helper.
+//  3. Run `git push <url> <branch>` with hooks disabled (gitx).
+//
+// The token never appears in argv or in .git/config.
 func (c *Client) Push(ctx context.Context, worktreeDir, branch string) error {
 	url := fmt.Sprintf("https://github.com/%s/%s.git", c.owner, c.repo)
 	env := []string{tokenEnvVar + "=" + c.token}
