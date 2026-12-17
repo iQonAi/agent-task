@@ -2,12 +2,9 @@
 
 Operator (HITL) procedures for the Agent-Task VM that hosts the agent orchestrator
 and execution containers. This VM is provisioned and maintained **by hand**: the
-agent platform must never have Proxmox access (`docs/project/0003`). Proxmox is
-human-only.
+agent platform must never have Proxmox access. Proxmox is human-only.
 
-Related: issue #2 (provisioning), issue #3 (Tailscale + SSH),
-`docs/project/0002` (architecture / sizing),
-`docs/project/0003` (security & threat model).
+Related: issue #2 (provisioning), issue #3 (Tailscale + SSH).
 
 ## Host & sizing
 
@@ -18,14 +15,14 @@ Related: issue #2 (provisioning), issue #3 (Tailscale + SSH),
 | RAM        | 16 GB                       |
 | Disk       | 250 GB SSD                  |
 
-`docs/project/0002` lists 200 GB SSD as the _recommended_ minimum; this VM was
-provisioned with 250 GB, which exceeds the recommendation.
+The _recommended_ minimum is 200 GB SSD; this VM was provisioned with 250 GB,
+which exceeds the recommendation.
 
 ## Operating system
 
 - **Ubuntu Server, minimal install.** Chosen as a current LTS-class Linux server
   OS suitable for rootless Podman + gVisor with unprivileged user namespaces
-  (the isolation model in `docs/project/0002`).
+  (the isolation model).
 - Exact release: **Ubuntu 22.04.5 LTS** (`lsb_release -ds`).
 - Post-install: `sudo apt-get update && sudo apt-get upgrade`, then installed
   baseline tooling (`curl`, `jq`, `wget`, `qemu-guest-agent`, ...).
@@ -69,7 +66,7 @@ redacted here and recorded out-of-band.
 ## Tailscale + SSH access (issue #3)
 
 Confirmed on the VM (verified 2026-06-23). Tailnet address redacted; recorded
-out-of-band. Security invariant (`docs/project/0003`): Tailscale serves
+out-of-band. Security invariant: Tailscale serves
 **user→VM only** and must never be shared into execution containers.
 
 ### Tailscale (user → VM only)
@@ -113,15 +110,15 @@ out-of-band. Security invariant (`docs/project/0003`): Tailscale serves
 
 ### Reaching `agent-task` over the tailnet
 
-The orchestrator daemon listens on a **Unix socket, not TCP** (`CLAUDE.md`,
-decision D2). Access path: SSH to the VM over Tailscale → run the `agent-task`
+The orchestrator daemon listens on a **Unix socket, not TCP** (`CLAUDE.md`).
+Access path: SSH to the VM over Tailscale → run the `agent-task`
 CLI locally → CLI talks to the daemon over the Unix socket. No TCP port is
 exposed on the tailnet. To be validated end-to-end once the daemon exists (M0).
 
 ## Rootless Podman + egress deny-list (issue #4)
 
 Confirmed on the VM (verified 2026-07-16). This is the isolation **spine** for
-M2/R2 and closes the rootless half of OQ-1. Scope amended per D5: gVisor
+M2/R2 and closes the rootless half of OQ-1. Scope amended: gVisor
 (`runsc`) is deferred to issue #17 and is **not** installed here.
 
 ### Engine & network mode (OQ-1 resolved: slirp4netns)
@@ -192,7 +189,7 @@ sudo iptables -L OUTPUT -n | grep -c 'owner UID match 999' # -> 5
 Rootless Podman on 22.04 threw `failed to get journal cursor` when reading a
 container's exit code. Fixed by setting `events_logger="file"` in
 `/home/agentbox/.config/containers/containers.conf`. This matters because the
-runner keys success on the container's exit code (design D9).
+runner keys success on the container's exit code.
 
 ### Validation (all confirmed)
 
@@ -256,7 +253,7 @@ echo 'export PATH=/usr/local/go/bin:$PATH' | sudo tee /etc/profile.d/go.sh >/dev
 Cloned to **`/opt/agent-task`** (owned by `qdrtech`) for building. The repo is
 private, so it is cloned with the **operator's own `gh` identity** (`gh auth
 login`, device flow) — deliberately **separate** from the daemon's machine-user
-GitHub token (D3), which is never used for source and is wired only at M4.
+GitHub token, which is never used for source and is wired only at M4.
 
 ```bash
 sudo mkdir -p /opt/agent-task && sudo chown "$USER:$USER" /opt/agent-task
@@ -297,7 +294,7 @@ hop (daemon → `agentbox`) will dictate what is compatible.
 Secrets are root-owned `0600` source files under `/etc/agent-task/credentials/`
 (dir `0700 root:root`), delivered by `LoadCredential` into the service's private
 `$CREDENTIALS_DIRECTORY` (`0400`, owned by `agent-taskd`, unreadable by anyone
-else). Per-repo, repository-scoped GitHub tokens (D11) are added one line each at
+else). Per-repo, repository-scoped GitHub tokens are added one line each at
 M4; a sentinel placeholder stands in until then.
 
 ```bash
@@ -358,7 +355,7 @@ fine-grained token for another personal user's repo (documented GitHub
 limitation). With the repos under personal `qdrtech`, `iQonAi-Bot` could not
 mint repo-scoped tokens for them. Moving the repos into the `iQonAi` org (with
 `iQonAi-Bot` as a member) makes the org the token's resource owner, so
-fine-grained per-repo tokens work as `docs/project/0003` requires.
+fine-grained per-repo tokens work as the security model requires.
 
 ### Token
 
@@ -395,7 +392,7 @@ sudo sh -c 'umask 077; tr -d "\n" > /etc/agent-task/credentials/gh-token-agent-t
 sudo chmod 0600 /etc/agent-task/credentials/gh-token-agent-task
 ```
 
-### Host-only invariant (D3)
+### Host-only invariant
 
 The GitHub token is **host-only**: it lives on the host, delivered to the
 `agent-taskd` daemon via `LoadCredential`, and is used **only** for host-side
@@ -456,7 +453,7 @@ sudo systemctl daemon-reload
 ### Config (`/etc/agent-task/config.yaml`)
 
 `root:root 0644` — deliberately world-readable, because it holds **no secrets**.
-`token_ref` names a `LoadCredential` entry (D11/D3); the token itself never
+`token_ref` names a `LoadCredential` entry; the token itself never
 appears here. The daemon reads this file as `agent-taskd`, so it must not be
 `0600 root`.
 
@@ -532,8 +529,7 @@ which lands later. Verified out-of-band with a throwaway program (below).
   --prune` instead of re-cloning.
 - **Worktrees** at `<data_dir>/worktrees/<task-id>`, each on a fresh
   `agent/<agent>/<slug>-<shortid>` branch off the mirror's default branch. The
-  `agent/` prefix reserves the namespace for future GitHub branch-protection
-  (design §8.3).
+  `agent/` prefix reserves the namespace for future GitHub branch-protection.
 - **Hooks disabled on every host-side git call.** All git runs through
   `internal/gitx`, which injects `core.hooksPath=/dev/null`,
   `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, and
@@ -543,7 +539,7 @@ which lands later. Verified out-of-band with a throwaway program (below).
 - **Orphan sweep** at daemon startup removes worktrees/branches for
   terminal-state tasks left by a previous run; best-effort and idempotent.
 
-### Credential path (host-only, D3)
+### Credential path (host-only)
 
 Private-repo clone/fetch authenticates as the machine user via a git credential
 helper fed the token through the **environment**, never argv — `/proc/<pid>/cmdline`
@@ -594,7 +590,7 @@ Confirmed on the VM (verified 2026-07-30). The runner launches a disposable,
 isolated container per task via rootless Podman as `agentbox`, copies source in,
 runs the agent non-root under resource limits on the egress-restricted network,
 and collects a `git bundle` + logs out as inert data. gVisor (`runsc`) is the
-intended hardening layer but remains **validated-deferred to #17** (D5); M2 runs
+intended hardening layer but remains **validated-deferred to #17**; M2 runs
 on the default `crun` runtime, and `Spec.Runtime` is the swap point.
 
 Everything below was proven by hand first (the #4 spike pattern), then encoded
@@ -791,9 +787,9 @@ Confirmed on the VM (verified 2026-07-31). **The bootstrap line.** A full task
 now closes to a pull request: fetch the issue, render the prompt, run the agent
 (M3), host-push the feature branch, open a templated PR, and back-link the
 issue. The repo-scoped machine-user token is used **only** host-side in the
-`github` package (D3) — never in a container, the export, the bundle, or argv.
+`github` package — never in a container, the export, the bundle, or argv.
 
-### Token (host-only, D3)
+### Token (host-only)
 
 The push, PR, issue fetch, and the private-repo mirror clone all use the same
 repo-scoped `iQonAi-Bot` token. It is passed to `gh` via `GH_TOKEN` (not argv)
@@ -854,7 +850,7 @@ issue were closed afterward.
 ## M5 lifecycle, concurrency, cancel, recovery (issue #13)
 
 Confirmed on the VM (verified 2026-08-07). The daemon now drives tasks: `submit`
-queues, a worker pool runs them (D10 cap = 2), the full state machine + audit
+queues, a worker pool runs them (cap = 2), the full state machine + audit
 trail is recorded, `cancel` stops a run, and a restart recovers interrupted
 tasks. This is the first milestone the box can develop itself.
 
@@ -914,7 +910,7 @@ agent-task cancel <id>                                      # stop a running tas
 - **End-to-end:** a `submit` ran `Created→Running`→ phases (sync, worktree,
   export, run agent, apply bundle) → `pushed branch` → `Opened PR` → `Completed`,
   opening a real PR as `iQonAi-Bot`. The audit trail is visible via `status`.
-- **Concurrency cap (D10):** three submissions → `ls` showed exactly **2 Running
+- **Concurrency cap:** three submissions → `ls` showed exactly **2 Running
   + 1 Created** (queued); the third started only when a slot freed.
 - **Cancel:** `cancel` mid-run stopped the container and ended the task
   `Cancelled` (`context.Canceled`, distinct from the timeout's `Failed`).
@@ -927,6 +923,6 @@ Live-test PRs/branches were closed and deleted afterward.
 ### Deferred
 
 - Streaming logs (`agent-task logs <id> -f`) and richer `status` (current phase,
-  PR link inline) — the `obs` seams are left, not built (§11).
+  PR link inline) — the `obs` seams are left, not built.
 - Re-adding tighter unit sandboxing once the runner's isolation mechanism is
   finalized (post-#17): whatever is compatible with the cross-user podman hop.
