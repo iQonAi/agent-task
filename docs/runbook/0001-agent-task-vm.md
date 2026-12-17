@@ -21,8 +21,7 @@ which exceeds the recommendation.
 ## Operating system
 
 - **Ubuntu Server, minimal install.** Chosen as a current LTS-class Linux server
-  OS suitable for rootless Podman + gVisor with unprivileged user namespaces
-  (the isolation model).
+  OS suitable for rootless Podman + gVisor with unprivileged user namespaces.
 - Exact release: **Ubuntu 22.04.5 LTS** (`lsb_release -ds`).
 - Post-install: `sudo apt-get update && sudo apt-get upgrade`, then installed
   baseline tooling (`curl`, `jq`, `wget`, `qemu-guest-agent`, ...).
