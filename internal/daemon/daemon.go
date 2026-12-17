@@ -179,7 +179,7 @@ func recoverInflight(ctx context.Context, st *store.Store, killer containerKille
 	return n
 }
 
-// seedRepos mirrors the static config registry (D11) into the store, so the
+// seedRepos mirrors the static config registry into the store, so the
 // config file stays the source of truth across restarts.
 func seedRepos(st *store.Store, cfg *config.Config) error {
 	for _, r := range cfg.Repos {

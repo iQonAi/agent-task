@@ -479,7 +479,7 @@ func runReposList(args []string) error {
 }
 
 // runReposAdd registers a new repo in config.yaml. This is a one-shot CLI
-// edit, not a daemon RPC (ADR 0014 amendment): the daemon only seeds the
+// edit, not a daemon RPC: the daemon only seeds the
 // registry at startup, so a restart is needed for the change to take effect.
 func runReposAdd(args []string) error {
 	fs := flag.NewFlagSet("repos add", flag.ExitOnError)
@@ -553,7 +553,7 @@ func runReposAdd(args []string) error {
 
 // runReposRemove removes a repo from config.yaml. It does not touch
 // credential files or the systemd unit, and the daemon needs a restart to
-// pick up the change (ADR 0014 amendment).
+// pick up the change.
 func runReposRemove(args []string) error {
 	fs := flag.NewFlagSet("repos remove", flag.ExitOnError)
 	configPath := fs.String("config", defaultConfigPath, "path to config.yaml")

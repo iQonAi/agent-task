@@ -6,12 +6,11 @@ treated as untrusted code; a GitHub pull request is the only human approval
 gate.
 
 A single Go binary, `agent-task`, is both the always-on daemon (`serve`) and
-the CLI you talk to it with, over a Unix socket — see `TECHNICAL_DESIGN.md`
-for the full design and `docs/project/` for the underlying requirements.
+the CLI you talk to it with, over a Unix socket. Design and planning live in
+Notion and Linear.
 
-> **Status:** single-user, self-hosted, under active development against the
-> milestones in `TECHNICAL_DESIGN.md` (§12). Command flags and the socket
-> protocol may still change between milestones.
+> **Status:** single-user, self-hosted, under active development. Command
+> flags and the socket protocol may still change between milestones.
 
 ## How it works
 
@@ -208,15 +207,12 @@ Run `agent-task` with no arguments for the full command summary.
 
 ## Repository layout
 
-See `TECHNICAL_DESIGN.md` §4 for the annotated package layout
-(`internal/controller`, `internal/runner`, `internal/agent`,
-`internal/github`, `internal/store`, …) and §12 for the milestone plan this
-codebase is built against.
+`cmd/agent-task` holds the binary's entry point. The packages live under
+`internal/` (`internal/controller`, `internal/runner`, `internal/agent`,
+`internal/github`, `internal/store`, …).
 
 ## Further reading
 
-- `TECHNICAL_DESIGN.md` — architecture, decisions, and milestones
-- `docs/project/` — vision, system architecture, and the security/threat model
 - `docs/runbook/0001-agent-task-vm.md` — operator runbook for provisioning a host
 - `docs/runbook/0002-add-a-repo.md` — how to add a repository and its credentials
 - `images/README.md` — agent base image contents and build/update process

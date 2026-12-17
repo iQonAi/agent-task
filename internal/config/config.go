@@ -39,7 +39,7 @@ type AgentConfig struct {
 	TokenRef string `yaml:"token_ref"` // LoadCredential name for the model credential
 }
 
-// Limits are the daemon's resource caps (D10)
+// Limits are the daemon's resource caps
 // TaskTimeout is a string like "30m' here; we parse it in the validation step,
 // because yaml.v3 can't turn "30m" into a time.Duration on it's own
 type Limits struct {
@@ -47,7 +47,7 @@ type Limits struct {
 	TaskTimeout   string `yaml:"task_timeout"`
 }
 
-// Repo is one entry in the static registry (D11): a short name mapped to a
+// Repo is one entry in the static registry: a short name mapped to a
 // Github repo plus the LoadCredentials secret NAME (never the token itself).
 type Repo struct {
 	Name          string `yaml:"name"`

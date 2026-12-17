@@ -1,8 +1,7 @@
 # Agent images
 
 Container images for the Agent-Task platform. Today this is the single **agent base
-image** (`base/`) that disposable execution containers run from (design D6,
-§8.7). One task = one container, started from this image; the agent inside is
+image** (`base/`) that disposable execution containers run from. One task = one container, started from this image; the agent inside is
 treated as untrusted code.
 
 The image is batteries-included and **non-root**: it carries the language
@@ -22,7 +21,7 @@ nothing fetched at run time.
 | Codex       | `CODEX_VERSION` (latest)       | `@openai/codex` (npm)                    |
 | Pi          | `PI_VERSION` (latest)          | `@earendil-works/pi-coding-agent` (npm)  |
 
-Agents (D7): **Claude Code**, **Codex**, and **Pi** (open, multi-provider — Claude,
+Agents: **Claude Code**, **Codex**, and **Pi** (open, multi-provider — Claude,
 OpenAI, Copilot). Pi was promoted from "deferred" to included at #7; its runner
 *adapter* is still staged later (Claude M3, Codex M6).
 
@@ -31,7 +30,7 @@ Runtime identity: non-root user `agent` (uid/gid **10001**). `tini` is PID 1
 
 > Runtime hardening (`--cap-drop ALL`, `--security-opt no-new-privileges`,
 > read-only rootfs, isolated + egress-locked network, resource caps) is applied
-> by the **runner** at container launch (M2, §8.7), not baked into the image.
+> by the **runner** at container launch (M2), not baked into the image.
 
 ## Build
 
