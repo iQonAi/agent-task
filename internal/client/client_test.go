@@ -79,3 +79,20 @@ func TestNoDaemonIsAnError(t *testing.T) {
 		t.Fatalf("err = %v, want a *client.UnreachableError", err)
 	}
 }
+
+func TestLegacyStringErrorBodyIsDecoded(t *testing.T) {
+	sock := fakeDaemon(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		w.Write([]byte(`{"error":"unknown repo \"nope\""}`))
+	}))
+
+	_, err := New(sock).Submit("nope", "mock", "x", 0)
+	var de *Error
+	if !errors.As(err, &de) {
+		t.Fatalf("err = %v, want a *client.Error", err)
+	}
+	if de.Code != "bad_request" || de.Message != `unknown repo "nope"` {
+		t.Fatalf("got %+v, want code bad_request and the legacy message", de)
+	}
+}
