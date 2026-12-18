@@ -69,7 +69,8 @@ func TestRunReposAdd_DryRunWritesNothing(t *testing.T) {
 		t.Fatalf("stat config: %v", err)
 	}
 
-	if err := runReposAdd([]string{
+	o, _ := humanOutput()
+	if err := runReposAdd(o, []string{
 		"--config", path, "--name", "devbox", "--owner", "acme", "--repo", "devbox", "--dry-run",
 	}); err != nil {
 		t.Fatalf("runReposAdd: %v", err)
@@ -107,25 +108,20 @@ LoadCredential=gh-token-agent-task:/etc/agent-task/credentials/gh-token-agent-ta
 Restart=on-failure
 `
 
-// withCapturedStdout redirects os.Stdout to a pipe for the duration of fn and
-// returns everything written to it. Used to assert, grep-style, that command
-// output never contains a secret value.
-func withCapturedStdout(t *testing.T, fn func()) string {
-	t.Helper()
-	old := os.Stdout
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatalf("os.Pipe: %v", err)
+// humanOutput returns an output in --human mode whose stdout is the returned
+// buffer and whose stderr is discarded.
+func humanOutput() (*output, *bytes.Buffer) {
+	var buf bytes.Buffer
+	return &output{stdout: &buf, stderr: io.Discard, human: true}, &buf
+}
+
+// checkLines renders doctor checks as their --human text lines.
+func checkLines(checks []doctorCheck) []string {
+	lines := make([]string, 0, len(checks))
+	for _, c := range checks {
+		lines = append(lines, c.line())
 	}
-	os.Stdout = w
-	fn()
-	os.Stdout = old
-	w.Close()
-	out, err := io.ReadAll(r)
-	if err != nil {
-		t.Fatalf("read captured stdout: %v", err)
-	}
-	return string(out)
+	return lines
 }
 
 // TestRunCredsSet_RejectsBadRef covers the hard security requirement: ref
@@ -135,7 +131,8 @@ func withCapturedStdout(t *testing.T, fn func()) string {
 func TestRunCredsSet_RejectsBadRef(t *testing.T) {
 	for _, ref := range []string{"../escape", "sub/token", `sub\token`, ".."} {
 		t.Run(ref, func(t *testing.T) {
-			err := runCredsSet([]string{
+			o, _ := humanOutput()
+			err := runCredsSet(o, []string{
 				"--credentials-dir", t.TempDir(),
 				"--unit-file", writeUnitFixture(t),
 				ref,
@@ -180,14 +177,14 @@ func TestRunCredsSet_WritesFileAndUnitLine(t *testing.T) {
 	os.Stdin = r
 	defer func() { os.Stdin = stdin }()
 
-	out := withCapturedStdout(t, func() {
-		err = runCredsSet([]string{
-			"--credentials-dir", credDir,
-			"--unit-file", unitPath,
-			"--socket", filepath.Join(t.TempDir(), "no-such.sock"),
-			"new-ref",
-		})
+	o, buf := humanOutput()
+	err = runCredsSet(o, []string{
+		"--credentials-dir", credDir,
+		"--unit-file", unitPath,
+		"--socket", filepath.Join(t.TempDir(), "no-such.sock"),
+		"new-ref",
 	})
+	out := buf.String()
 	if err != nil {
 		t.Fatalf("runCredsSet: %v", err)
 	}
@@ -228,7 +225,7 @@ func TestRunCredsSet_IdempotentSecondRun(t *testing.T) {
 	unitPath := writeUnitFixture(t)
 	const secret = "same-secret\n"
 
-	run := func() error {
+	runOnce := func(o *output) error {
 		stdin := os.Stdin
 		r, w, err := os.Pipe()
 		if err != nil {
@@ -241,7 +238,7 @@ func TestRunCredsSet_IdempotentSecondRun(t *testing.T) {
 		os.Stdin = r
 		defer func() { os.Stdin = stdin }()
 
-		return runCredsSet([]string{
+		return runCredsSet(o, []string{
 			"--credentials-dir", credDir,
 			"--unit-file", unitPath,
 			"--socket", filepath.Join(t.TempDir(), "no-such.sock"),
@@ -249,21 +246,20 @@ func TestRunCredsSet_IdempotentSecondRun(t *testing.T) {
 		})
 	}
 
-	withCapturedStdout(t, func() {
-		if err := run(); err != nil {
-			t.Fatalf("first runCredsSet: %v", err)
-		}
-	})
+	first, _ := humanOutput()
+	if err := runOnce(first); err != nil {
+		t.Fatalf("first runCredsSet: %v", err)
+	}
 	afterFirst, err := os.ReadFile(unitPath)
 	if err != nil {
 		t.Fatalf("read unit file: %v", err)
 	}
 
-	out := withCapturedStdout(t, func() {
-		if err := run(); err != nil {
-			t.Fatalf("second runCredsSet: %v", err)
-		}
-	})
+	second, buf := humanOutput()
+	if err := runOnce(second); err != nil {
+		t.Fatalf("second runCredsSet: %v", err)
+	}
+	out := buf.String()
 	afterSecond, err := os.ReadFile(unitPath)
 	if err != nil {
 		t.Fatalf("read unit file: %v", err)
@@ -302,16 +298,15 @@ func TestRunCredsSet_EnforcesModeOnRewrite(t *testing.T) {
 	os.Stdin = r
 	defer func() { os.Stdin = stdin }()
 
-	withCapturedStdout(t, func() {
-		if err := runCredsSet([]string{
-			"--credentials-dir", credDir,
-			"--unit-file", unitPath,
-			"--socket", filepath.Join(t.TempDir(), "no-such.sock"),
-			"loose-mode-ref",
-		}); err != nil {
-			t.Fatalf("runCredsSet: %v", err)
-		}
-	})
+	o, _ := humanOutput()
+	if err := runCredsSet(o, []string{
+		"--credentials-dir", credDir,
+		"--unit-file", unitPath,
+		"--socket", filepath.Join(t.TempDir(), "no-such.sock"),
+		"loose-mode-ref",
+	}); err != nil {
+		t.Fatalf("runCredsSet: %v", err)
+	}
 
 	info, err := os.Stat(filepath.Join(credDir, "loose-mode-ref"))
 	if err != nil {
@@ -548,15 +543,15 @@ func TestRunCredsList_CrossReference(t *testing.T) {
 		t.Fatalf("write unit file: %v", err)
 	}
 
-	out := withCapturedStdout(t, func() {
-		if err := runCredsList([]string{
-			"--config", configPath,
-			"--credentials-dir", credDir,
-			"--unit-file", unitPath,
-		}); err != nil {
-			t.Fatalf("runCredsList: %v", err)
-		}
-	})
+	o, buf := humanOutput()
+	if err := runCredsList(o, []string{
+		"--config", configPath,
+		"--credentials-dir", credDir,
+		"--unit-file", unitPath,
+	}); err != nil {
+		t.Fatalf("runCredsList: %v", err)
+	}
+	out := buf.String()
 
 	if !strings.Contains(out, "fully-wired") || !strings.Contains(out, "ok") {
 		t.Fatalf("output missing fully-wired/ok:\n%s", out)
@@ -586,15 +581,14 @@ func TestNoSecretLeakage(t *testing.T) {
 	os.Stdin = r
 	defer func() { os.Stdin = stdin }()
 
-	var runErr error
-	out := withCapturedStdout(t, func() {
-		runErr = runCredsSet([]string{
-			"--credentials-dir", credDir,
-			"--unit-file", unitPath,
-			"--socket", filepath.Join(t.TempDir(), "no-such.sock"),
-			"leak-check-ref",
-		})
+	o, buf := humanOutput()
+	runErr := runCredsSet(o, []string{
+		"--credentials-dir", credDir,
+		"--unit-file", unitPath,
+		"--socket", filepath.Join(t.TempDir(), "no-such.sock"),
+		"leak-check-ref",
 	})
+	out := buf.String()
 	if runErr != nil {
 		if strings.Contains(runErr.Error(), secret) {
 			t.Fatalf("error message contains the literal secret: %v", runErr)
@@ -655,8 +649,9 @@ func TestDoctorCheckRepo_AllPass(t *testing.T) {
 	credentialsDir, unitText := doctorFixture(t, "gh-token-a", true, true)
 	r := config.Repo{Name: "a", Owner: "o", Repo: "r", TokenRef: "gh-token-a"}
 
-	ok, lines := doctorCheckRepo(context.Background(), r, credentialsDir, unitText,
+	ok, checks := doctorCheckRepo(context.Background(), r, credentialsDir, unitText,
 		func(owner, repoName, token string) repoAccessChecker { return fakeAccessChecker{} })
+	lines := checkLines(checks)
 
 	if !ok {
 		t.Fatalf("allOK = false, want true:\n%s", strings.Join(lines, "\n"))
@@ -694,8 +689,9 @@ func TestDoctorCheckRepo_EachCheckFailsIndependently(t *testing.T) {
 			credentialsDir, unitText := doctorFixture(t, "gh-token-a", tc.withCred, tc.withUnitLine)
 			r := config.Repo{Name: "a", Owner: "o", Repo: "r", TokenRef: "gh-token-a"}
 
-			ok, lines := doctorCheckRepo(context.Background(), r, credentialsDir, unitText,
+			ok, checks := doctorCheckRepo(context.Background(), r, credentialsDir, unitText,
 				func(owner, repoName, token string) repoAccessChecker { return fakeAccessChecker{err: tc.checkErr} })
+			lines := checkLines(checks)
 
 			if ok {
 				t.Fatalf("allOK = true, want false:\n%s", strings.Join(lines, "\n"))
@@ -731,10 +727,11 @@ func TestDoctorCheckRepo_GitHubFailureDoesNotClaimFalseCertainty(t *testing.T) {
 	credentialsDir, unitText := doctorFixture(t, "gh-token-a", true, true)
 	r := config.Repo{Name: "a", Owner: "o", Repo: "r", TokenRef: "gh-token-a"}
 
-	_, lines := doctorCheckRepo(context.Background(), r, credentialsDir, unitText,
+	_, checks := doctorCheckRepo(context.Background(), r, credentialsDir, unitText,
 		func(owner, repoName, token string) repoAccessChecker {
 			return fakeAccessChecker{err: errors.New("gh: Not Found (HTTP 404)")}
 		})
+	lines := checkLines(checks)
 
 	var ghLine string
 	for _, line := range lines {
@@ -762,7 +759,8 @@ func TestRunReposDoctor_UnknownNameErrorsCleanly(t *testing.T) {
 		t.Fatalf("write config: %v", err)
 	}
 
-	err := runReposDoctor([]string{
+	o, _ := humanOutput()
+	err := runReposDoctor(o, []string{
 		"--config", configPath,
 		"--credentials-dir", t.TempDir(),
 		"--unit-file", writeUnitFixture(t),
@@ -787,16 +785,16 @@ func TestRunReposDoctor_ExitNonZeroWhenAnyRepoFails(t *testing.T) {
 		t.Fatalf("write config: %v", err)
 	}
 
-	out := withCapturedStdout(t, func() {
-		err := runReposDoctor([]string{
-			"--config", configPath,
-			"--credentials-dir", t.TempDir(), // neither ref has a credential file
-			"--unit-file", writeUnitFixture(t),
-		})
-		if err == nil {
-			t.Fatal("runReposDoctor() = nil, want an error when a repo's checks fail")
-		}
+	o, buf := humanOutput()
+	err := runReposDoctor(o, []string{
+		"--config", configPath,
+		"--credentials-dir", t.TempDir(), // neither ref has a credential file
+		"--unit-file", writeUnitFixture(t),
 	})
+	if err == nil {
+		t.Fatal("runReposDoctor() = nil, want an error when a repo's checks fail")
+	}
+	out := buf.String()
 	if !strings.Contains(out, "FAIL") {
 		t.Fatalf("output has no FAIL line:\n%s", out)
 	}
@@ -840,14 +838,13 @@ func TestRunReposDoctor_ExitZeroWhenAllPass(t *testing.T) {
 		t.Fatalf("write unit file: %v", err)
 	}
 
-	var err error
-	out := withCapturedStdout(t, func() {
-		err = runReposDoctor([]string{
-			"--config", configPath,
-			"--credentials-dir", credentialsDir,
-			"--unit-file", unitPath,
-		})
+	o, buf := humanOutput()
+	err := runReposDoctor(o, []string{
+		"--config", configPath,
+		"--credentials-dir", credentialsDir,
+		"--unit-file", unitPath,
 	})
+	out := buf.String()
 	if err != nil {
 		t.Fatalf("runReposDoctor() = %v, want nil:\n%s", err, out)
 	}

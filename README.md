@@ -151,7 +151,7 @@ agent-task repos
 
 # queue a task against a GitHub issue
 agent-task submit --repo agent-task --agent claude --issue 40
-# -> prints a task id
+# -> prints {"task_id":"..."}
 
 # or queue free-form work instead of an issue
 agent-task submit --repo agent-task --agent claude --task "Add a --verbose flag to ls"
@@ -165,6 +165,15 @@ agent-task status <task-id>
 # cancel a running task
 agent-task cancel <task-id>
 ```
+
+Every command prints JSON on stdout by default, so a script or agent can
+parse it; add `--human` anywhere on the command line for readable text. A
+failed command prints `{"error":{"code":"...","message":"...","field":"..."}}`
+on stderr (`field` is optional); with `--human` it prints one
+`agent-task: ...` line instead. The exit code says what happened: `0`
+worked, `2` bad input (a bad flag or argument, or the daemon rejected the
+request), `3` the daemon socket could not be reached, `5` internal error
+(including a daemon 5xx answer).
 
 The client commands (`repos`, `ls`, `submit`, `status`, `cancel`) accept
 `--socket PATH` to point at a non-default socket (default:

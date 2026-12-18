@@ -49,50 +49,66 @@ const defaultCredentialsDir = "/etc/agent-task/credentials"
 const defaultUnitPath = "/etc/systemd/system/agent-taskd.service"
 
 func main() {
-	// os.Args[0] is the porgram name; os.args[1] is the subcommand (if any).
-	if len(os.Args) < 2 {
-		usage()
-		os.Exit(2)
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+// run executes one CLI call and returns its exit code. args excludes the
+// program name. A --human token anywhere in args selects text output; the
+// default is JSON.
+func run(args []string, stdout, stderr io.Writer) int {
+	o := &output{stdout: stdout, stderr: stderr}
+	var rest []string
+	for _, a := range args {
+		if a == "--human" || a == "-human" {
+			o.human = true
+			continue
+		}
+		rest = append(rest, a)
+	}
+	if len(rest) == 0 {
+		if o.human {
+			usage(stderr)
+		}
+		return o.fail(badInput("", "missing command (run agent-task --human for usage)"))
 	}
 
 	var err error
-	switch os.Args[1] {
+	switch rest[0] {
 	case "serve":
-		err = runServe(os.Args[2:])
+		err = runServe(o, rest[1:])
 	case "repos":
-		err = runRepos(os.Args[2:])
+		err = runRepos(o, rest[1:])
 	case "creds":
-		err = runCreds(os.Args[2:])
+		err = runCreds(o, rest[1:])
 	case "ls":
-		err = runLs(os.Args[2:])
+		err = runLs(o, rest[1:])
 	case "run":
-		err = runRun(os.Args[2:])
+		err = runRun(o, rest[1:])
 	case "submit":
-		err = runSubmit(os.Args[2:])
+		err = runSubmit(o, rest[1:])
 	case "cancel":
-		err = runCancel(os.Args[2:])
+		err = runCancel(o, rest[1:])
 	case "status":
-		err = runStatus(os.Args[2:])
+		err = runStatus(o, rest[1:])
 	default:
-		fmt.Fprintf(os.Stderr, "unknown command %q\n\n", os.Args[1])
-		usage()
-		os.Exit(2)
+		if o.human {
+			usage(stderr)
+		}
+		err = badInput("", "unknown command %q", rest[0])
 	}
 
-	if errors.Is(err, errRestartSkipped) {
-		// The credential write already succeeded; this isn't a failure, but
-		// a script needs a non-zero, non-1 signal that the restart didn't
-		// happen, distinct from exit 1 (a real failure).
-		os.Exit(2)
+	if err == nil || errors.Is(err, flag.ErrHelp) {
+		return exitOK
 	}
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "agent-task: %v\n", err)
-		os.Exit(1)
-	}
+	return o.fail(err)
 }
 
-func usage() {
-	fmt.Fprint(os.Stderr, `agent-task - coding agent orchestrator
+// usage writes the command summary to w.
+func usage(w io.Writer) {
+	fmt.Fprint(w, `agent-task - coding agent orchestrator
+
+Output is JSON by default; add --human anywhere for readable text.
+Exit codes: 0 worked, 2 bad input, 3 daemon not reachable, 5 internal error.
 
 usage:
 	agent-task serve [--config PATH]	start the daemon (Unix socket)
@@ -124,72 +140,136 @@ func parseGitHubRef(s string) (owner, repo string, err error) {
 }
 
 // runSubmit queues a task on the daemon over the socket.
-func runSubmit(args []string) error {
-	fs := flag.NewFlagSet("submit", flag.ExitOnError)
+func runSubmit(o *output, args []string) error {
+	fs := newFlagSet("submit")
 	socket := fs.String("socket", config.DefaultSocketPath, "daemon socket path")
 	repoName := fs.String("repo", "", "registered repo name")
 	agentName := fs.String("agent", "claude", "agent adapter: claude|pi|mock")
 	taskText := fs.String("task", "", "free-form task text")
 	issueNum := fs.Int("issue", 0, "GitHub issue number")
-	if err := fs.Parse(args); err != nil {
+	if err := o.parseFlags(fs, args); err != nil {
 		return err
 	}
 	if *repoName == "" {
-		return fmt.Errorf("--repo is required")
+		return badInput("repo", "--repo is required")
 	}
 	if (*taskText == "") == (*issueNum == 0) {
-		return fmt.Errorf("exactly one of --task or --issue is required")
+		return badInput("task", "exactly one of --task or --issue is required")
 	}
 	id, err := client.New(*socket).Submit(*repoName, *agentName, *taskText, *issueNum)
 	if err != nil {
 		return err
 	}
-	fmt.Println(id)
-	return nil
+	return o.emit(map[string]string{"task_id": id}, func(w io.Writer) error {
+		_, err := fmt.Fprintln(w, id)
+		return err
+	})
 }
 
 // runCancel cancels a running task by id.
-func runCancel(args []string) error {
-	fs := flag.NewFlagSet("cancel", flag.ExitOnError)
+func runCancel(o *output, args []string) error {
+	fs := newFlagSet("cancel")
 	socket := fs.String("socket", config.DefaultSocketPath, "daemon socket path")
-	if err := fs.Parse(args); err != nil {
+	if err := o.parseFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() != 1 {
-		return fmt.Errorf("usage: agent-task cancel <id>")
+		return badInput("id", "usage: agent-task cancel <id>")
 	}
-	if err := client.New(*socket).Cancel(fs.Arg(0)); err != nil {
+	id := fs.Arg(0)
+	if err := client.New(*socket).Cancel(id); err != nil {
 		return err
 	}
-	fmt.Println("cancelling", fs.Arg(0))
-	return nil
+	return o.emit(map[string]string{"task_id": id, "status": "cancelling"}, func(w io.Writer) error {
+		_, err := fmt.Fprintln(w, "cancelling", id)
+		return err
+	})
+}
+
+// statusResult is the output of the status command.
+type statusResult struct {
+	Task   store.Task    `json:"task"`
+	Events []store.Event `json:"events"`
 }
 
 // runStatus shows a task's state and audit events.
-func runStatus(args []string) error {
-	fs := flag.NewFlagSet("status", flag.ExitOnError)
+func runStatus(o *output, args []string) error {
+	fs := newFlagSet("status")
 	socket := fs.String("socket", config.DefaultSocketPath, "daemon socket path")
-	if err := fs.Parse(args); err != nil {
+	if err := o.parseFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() != 1 {
-		return fmt.Errorf("usage: agent-task status <id>")
+		return badInput("id", "usage: agent-task status <id>")
 	}
 	task, events, err := client.New(*socket).Status(fs.Arg(0))
 	if err != nil {
 		return err
 	}
-	fmt.Printf("id:     %s\nstate:  %s\nsource: %s\n\nevents:\n", task.ID, task.State, task.Source)
-	for _, e := range events {
-		fmt.Printf("  %s  %-8s %s\n", e.TS.Format(time.RFC3339), e.Type, e.Message)
+	if events == nil {
+		events = []store.Event{}
+	}
+	return o.emit(statusResult{Task: task, Events: events}, func(w io.Writer) error {
+		fmt.Fprintf(w, "id:     %s\nstate:  %s\nsource: %s\n\nevents:\n", task.ID, task.State, task.Source)
+		for _, e := range events {
+			fmt.Fprintf(w, "  %s  %-8s %s\n", e.TS.Format(time.RFC3339), e.Type, e.Message)
+		}
+		return nil
+	})
+}
+
+// runResult is the output of the run command.
+type runResult struct {
+	TaskID    string        `json:"task_id"`
+	State     string        `json:"state"`
+	Error     string        `json:"error,omitempty"`
+	Commits   int           `json:"commits"`
+	ExitCode  int           `json:"exit_code"`
+	Branch    string        `json:"branch"`
+	Worktree  string        `json:"worktree"`
+	PRURL     string        `json:"pr_url,omitempty"`
+	Artifacts []runArtifact `json:"artifacts"`
+}
+
+// runArtifact is one artifact file in a runResult.
+type runArtifact struct {
+	Kind string `json:"kind"`
+	Path string `json:"path"`
+}
+
+// newRunResult builds the run command's output from a controller outcome.
+func newRunResult(taskID string, out controller.Outcome) runResult {
+	r := runResult{
+		TaskID: taskID, State: out.State, Error: out.Error, Commits: out.Commits,
+		ExitCode: out.ExitCode, Branch: out.Branch, Worktree: out.Worktree, PRURL: out.PRURL,
+		Artifacts: []runArtifact{},
+	}
+	for _, a := range out.Artifacts {
+		r.Artifacts = append(r.Artifacts, runArtifact{Kind: a.Kind, Path: a.Path})
+	}
+	return r
+}
+
+// writeRunResult writes r as the readable text of the run command.
+func writeRunResult(w io.Writer, r runResult) error {
+	fmt.Fprintf(w, "state:    %s\n", r.State)
+	fmt.Fprintf(w, "commits:  %d\n", r.Commits)
+	fmt.Fprintf(w, "exit:     %d\n", r.ExitCode)
+	fmt.Fprintf(w, "branch:   %s\n", r.Branch)
+	fmt.Fprintf(w, "worktree: %s\n", r.Worktree)
+	if r.PRURL != "" {
+		fmt.Fprintf(w, "pr:       %s\n", r.PRURL)
+	}
+	for _, a := range r.Artifacts {
+		fmt.Fprintf(w, "artifact: %-10s %s\n", a.Kind, a.Path)
 	}
 	return nil
 }
 
 // runRun executes a single agent task end-to-end (M3). Standalone, in-process;
 // the daemon/worker-pool path is M5.
-func runRun(args []string) error {
-	fs := flag.NewFlagSet("run", flag.ExitOnError)
+func runRun(o *output, args []string) error {
+	fs := newFlagSet("run")
 	configPath := fs.String("config", defaultConfigPath, "path to config.yaml")
 	repoName := fs.String("repo", "", "registered repo name (from config); or use --repo-url")
 	repoURL := fs.String("repo-url", "", "source repo URL (file:// or https://); overrides the registry")
@@ -204,18 +284,18 @@ func runRun(args []string) error {
 	podman := fs.String("podman", "podman", "podman command, e.g. 'sudo -u agentbox /usr/local/sbin/agentbox-podman'")
 	dataDir := fs.String("data-dir", "", "mirror cache dir (default: config data_dir)")
 	workDir := fs.String("work-dir", "", "scratch dir for this run (default: a fresh temp dir)")
-	if err := fs.Parse(args); err != nil {
+	if err := o.parseFlags(fs, args); err != nil {
 		return err
 	}
 
 	if *taskText == "" && *issueNum == 0 {
-		return fmt.Errorf("one of --task or --issue is required")
+		return badInput("task", "one of --task or --issue is required")
 	}
 	if *taskText != "" && *issueNum != 0 {
-		return fmt.Errorf("--task and --issue are mutually exclusive")
+		return badInput("task", "--task and --issue are mutually exclusive")
 	}
 	if *repoURL == "" && *repoName == "" {
-		return fmt.Errorf("one of --repo or --repo-url is required")
+		return badInput("repo", "one of --repo or --repo-url is required")
 	}
 
 	rName, rURL, rBranch := *repoName, *repoURL, *defaultBranch
@@ -233,7 +313,7 @@ func runRun(args []string) error {
 			}
 		}
 		if found == nil {
-			return fmt.Errorf("repo %q is not in the registry", *repoName)
+			return badInput("repo", "repo %q is not in the registry", *repoName)
 		}
 		rURL = fmt.Sprintf("https://github.com/%s/%s.git", found.Owner, found.Repo)
 		rOwner, rRepo, rTokenRef = found.Owner, found.Repo, found.TokenRef
@@ -259,12 +339,12 @@ func runRun(args []string) error {
 		ghToken = strings.TrimSpace(string(b))
 	}
 	if *issueNum > 0 && (ghToken == "" || rOwner == "") {
-		return fmt.Errorf("--issue needs a GitHub token (--github-token-file/GH_TOKEN) and --repo")
+		return badInput("issue", "--issue needs a GitHub token (--github-token-file/GH_TOKEN) and --repo")
 	}
 
 	ag, err := agent.Lookup(*agentName)
 	if err != nil {
-		return err
+		return badInput("agent", "%v", err)
 	}
 
 	var authValue string
@@ -338,16 +418,9 @@ func runRun(args []string) error {
 		return err
 	}
 
-	fmt.Printf("state:    %s\n", out.State)
-	fmt.Printf("commits:  %d\n", out.Commits)
-	fmt.Printf("exit:     %d\n", out.ExitCode)
-	fmt.Printf("branch:   %s\n", out.Branch)
-	fmt.Printf("worktree: %s\n", out.Worktree)
-	if out.PRURL != "" {
-		fmt.Printf("pr:       %s\n", out.PRURL)
-	}
-	for _, a := range out.Artifacts {
-		fmt.Printf("artifact: %-10s %s\n", a.Kind, a.Path)
+	result := newRunResult(req.TaskID, out)
+	if err := o.emit(result, func(w io.Writer) error { return writeRunResult(w, result) }); err != nil {
+		return err
 	}
 
 	// Index the run in the store (issue #11: artifacts captured and indexed).
@@ -404,12 +477,12 @@ func runRun(args []string) error {
 }
 
 // runServe parses the serve flags and runs the daemon until SIGINT/SIGTERM.
-func runServe(args []string) error {
+func runServe(o *output, args []string) error {
 	// the global flag package can't express subcommands, so each one get its
 	// own FlagSet parsing the args after teh subcommand name
-	fs := flag.NewFlagSet("serve", flag.ExitOnError)
+	fs := newFlagSet("serve")
 	configPath := fs.String("config", defaultConfigPath, "path to config.yaml")
-	if err := fs.Parse(args); err != nil {
+	if err := o.parseFlags(fs, args); err != nil {
 		return err
 	}
 
@@ -432,33 +505,33 @@ func runServe(args []string) error {
 // runRepos dispatches to the repos subcommands. Bare `repos` (no args, or a
 // flag meant for list) stays an alias for `repos list`, matching the
 // pre-subcommand behavior exactly.
-func runRepos(args []string) error {
+func runRepos(o *output, args []string) error {
 	if len(args) == 0 {
-		return runReposList(args)
+		return runReposList(o, args)
 	}
 	switch args[0] {
 	case "list":
-		return runReposList(args[1:])
+		return runReposList(o, args[1:])
 	case "add":
-		return runReposAdd(args[1:])
+		return runReposAdd(o, args[1:])
 	case "remove":
-		return runReposRemove(args[1:])
+		return runReposRemove(o, args[1:])
 	case "doctor":
-		return runReposDoctor(args[1:])
+		return runReposDoctor(o, args[1:])
 	default:
 		if strings.HasPrefix(args[0], "-") {
-			return runReposList(args)
+			return runReposList(o, args)
 		}
-		return fmt.Errorf("unknown repos subcommand %q (want list|add|remove|doctor)", args[0])
+		return badInput("", "unknown repos subcommand %q (want list|add|remove|doctor)", args[0])
 	}
 }
 
 // runReposList lists registered repositories, read from the daemon over the
 // socket.
-func runReposList(args []string) error {
-	fs := flag.NewFlagSet("repos list", flag.ExitOnError)
+func runReposList(o *output, args []string) error {
+	fs := newFlagSet("repos list")
 	socket := fs.String("socket", config.DefaultSocketPath, "daemon socket path")
-	if err := fs.Parse(args); err != nil {
+	if err := o.parseFlags(fs, args); err != nil {
 		return err
 	}
 
@@ -466,23 +539,38 @@ func runReposList(args []string) error {
 	if err != nil {
 		return err
 	}
-
-	// tabwriter bufferes every row, then pads columns to the widest cell - which
-	// is why nothing prints until Flush
-	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "NAME\tOWNER\tREPO\tBRANCH\tTOKEN_REF")
-	for _, r := range repos {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n",
-			r.Name, r.Owner, r.Repo, r.DefaultBranch, r.TokenRef)
+	if repos == nil {
+		repos = []store.Repo{}
 	}
-	return tw.Flush()
+
+	return o.emit(repos, func(w io.Writer) error {
+		tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+		fmt.Fprintln(tw, "NAME\tOWNER\tREPO\tBRANCH\tTOKEN_REF")
+		for _, r := range repos {
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n",
+				r.Name, r.Owner, r.Repo, r.DefaultBranch, r.TokenRef)
+		}
+		return tw.Flush()
+	})
+}
+
+// reposAddResult is the output of the repos add command.
+type reposAddResult struct {
+	Name            string `json:"name"`
+	Owner           string `json:"owner"`
+	Repo            string `json:"repo"`
+	DefaultBranch   string `json:"default_branch"`
+	TokenRef        string `json:"token_ref"`
+	Config          string `json:"config"`
+	DryRun          bool   `json:"dry_run"`
+	RestartRequired bool   `json:"restart_required"`
 }
 
 // runReposAdd registers a new repo in config.yaml. This is a one-shot CLI
 // edit, not a daemon RPC: the daemon only seeds the
 // registry at startup, so a restart is needed for the change to take effect.
-func runReposAdd(args []string) error {
-	fs := flag.NewFlagSet("repos add", flag.ExitOnError)
+func runReposAdd(o *output, args []string) error {
+	fs := newFlagSet("repos add")
 	configPath := fs.String("config", defaultConfigPath, "path to config.yaml")
 	url := fs.String("url", "", "GitHub repo URL (https:// or git@), an alternative to --owner/--repo")
 	owner := fs.String("owner", "", "GitHub repo owner")
@@ -491,27 +579,27 @@ func runReposAdd(args []string) error {
 	defaultBranch := fs.String("default-branch", "main", "default branch")
 	tokenRef := fs.String("token-ref", "", "LoadCredential secret name (default: gh-token-<name>)")
 	dryRun := fs.Bool("dry-run", false, "validate and print the change without writing config.yaml")
-	if err := fs.Parse(args); err != nil {
+	if err := o.parseFlags(fs, args); err != nil {
 		return err
 	}
 
 	if *name == "" {
-		return fmt.Errorf("--name is required")
+		return badInput("name", "--name is required")
 	}
 
-	o, r := *owner, *repoName
+	ownerName, r := *owner, *repoName
 	if *url != "" {
-		if o != "" || r != "" {
-			return fmt.Errorf("--url and --owner/--repo are mutually exclusive")
+		if ownerName != "" || r != "" {
+			return badInput("url", "--url and --owner/--repo are mutually exclusive")
 		}
 		var err error
-		o, r, err = parseGitHubRef(*url)
+		ownerName, r, err = parseGitHubRef(*url)
 		if err != nil {
-			return err
+			return badInput("url", "%v", err)
 		}
 	}
-	if o == "" || r == "" {
-		return fmt.Errorf("one of --url or --owner/--repo is required")
+	if ownerName == "" || r == "" {
+		return badInput("url", "one of --url or --owner/--repo is required")
 	}
 
 	ref := *tokenRef
@@ -525,55 +613,66 @@ func runReposAdd(args []string) error {
 	}
 	for _, existing := range cfg.Repos {
 		if existing.Name == *name {
-			return fmt.Errorf("repo %q already exists in %s", *name, *configPath)
+			return badInput("name", "repo %q already exists in %s", *name, *configPath)
 		}
 	}
 
 	entry := config.Repo{
 		Name:          *name,
-		Owner:         o,
+		Owner:         ownerName,
 		Repo:          r,
 		DefaultBranch: *defaultBranch,
 		TokenRef:      ref,
 	}
 
+	result := reposAddResult{
+		Name: entry.Name, Owner: entry.Owner, Repo: entry.Repo, DefaultBranch: entry.DefaultBranch,
+		TokenRef: entry.TokenRef, Config: *configPath, DryRun: *dryRun, RestartRequired: !*dryRun,
+	}
 	if *dryRun {
-		fmt.Printf("dry-run: would add repo %q (%s/%s, branch=%s, token_ref=%s) to %s\n",
-			entry.Name, entry.Owner, entry.Repo, entry.DefaultBranch, entry.TokenRef, *configPath)
-		return nil
+		return o.emit(result, func(w io.Writer) error {
+			_, err := fmt.Fprintf(w, "dry-run: would add repo %q (%s/%s, branch=%s, token_ref=%s) to %s\n",
+				entry.Name, entry.Owner, entry.Repo, entry.DefaultBranch, entry.TokenRef, *configPath)
+			return err
+		})
 	}
 
 	if err := config.AddRepo(*configPath, entry); err != nil {
 		return err
 	}
-	fmt.Printf("added repo %q to %s (backup at %s.bak)\n", entry.Name, *configPath, *configPath)
-	fmt.Println("restart the daemon for this change to take effect")
-	return nil
+	return o.emit(result, func(w io.Writer) error {
+		fmt.Fprintf(w, "added repo %q to %s (backup at %s.bak)\n", entry.Name, *configPath, *configPath)
+		_, err := fmt.Fprintln(w, "restart the daemon for this change to take effect")
+		return err
+	})
 }
 
 // runReposRemove removes a repo from config.yaml. It does not touch
 // credential files or the systemd unit, and the daemon needs a restart to
 // pick up the change.
-func runReposRemove(args []string) error {
-	fs := flag.NewFlagSet("repos remove", flag.ExitOnError)
+func runReposRemove(o *output, args []string) error {
+	fs := newFlagSet("repos remove")
 	configPath := fs.String("config", defaultConfigPath, "path to config.yaml")
 	yes := fs.Bool("yes", false, "skip the confirmation prompt")
-	if err := fs.Parse(args); err != nil {
+	if err := o.parseFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() != 1 {
-		return fmt.Errorf("usage: agent-task repos remove <name>")
+		return badInput("name", "usage: agent-task repos remove <name>")
 	}
 	name := fs.Arg(0)
+	result := reposRemoveResult{Name: name, Config: *configPath}
 
 	if !*yes {
-		ok, err := confirm(fmt.Sprintf("remove repo %q from %s? [y/N] ", name, *configPath))
+		ok, err := confirm(o.stderr, fmt.Sprintf("remove repo %q from %s? [y/N] ", name, *configPath))
 		if err != nil {
 			return err
 		}
 		if !ok {
-			fmt.Println("aborted")
-			return nil
+			return o.emit(result, func(w io.Writer) error {
+				_, err := fmt.Fprintln(w, "aborted")
+				return err
+			})
 		}
 	}
 
@@ -582,13 +681,25 @@ func runReposRemove(args []string) error {
 		return err
 	}
 	if !found {
-		return fmt.Errorf("repo %q not found in %s", name, *configPath)
+		return badInput("name", "repo %q not found in %s", name, *configPath)
 	}
 
-	fmt.Printf("removed repo %q from %s (backup at %s.bak)\n", name, *configPath, *configPath)
-	fmt.Println("this does not touch credential files or the systemd unit")
-	fmt.Println("restart the daemon for this change to take effect")
-	return nil
+	result.Removed, result.RestartRequired = true, true
+	return o.emit(result, func(w io.Writer) error {
+		fmt.Fprintf(w, "removed repo %q from %s (backup at %s.bak)\n", name, *configPath, *configPath)
+		fmt.Fprintln(w, "this does not touch credential files or the systemd unit")
+		_, err := fmt.Fprintln(w, "restart the daemon for this change to take effect")
+		return err
+	})
+}
+
+// reposRemoveResult is the output of the repos remove command. Removed is
+// false when the operator declined the confirmation prompt.
+type reposRemoveResult struct {
+	Name            string `json:"name"`
+	Config          string `json:"config"`
+	Removed         bool   `json:"removed"`
+	RestartRequired bool   `json:"restart_required"`
 }
 
 // repoAccessChecker is the subset of *github.Client that repos doctor's
@@ -602,16 +713,16 @@ type repoAccessChecker interface {
 // that one's) credential file, systemd unit wiring, and live GitHub access.
 // It is a one-shot CLI diagnostic, not a daemon RPC: it reads config.yaml,
 // the credentials directory, and the installed unit file directly.
-func runReposDoctor(args []string) error {
-	fs := flag.NewFlagSet("repos doctor", flag.ExitOnError)
+func runReposDoctor(o *output, args []string) error {
+	fs := newFlagSet("repos doctor")
 	configPath := fs.String("config", defaultConfigPath, "path to config.yaml")
 	credentialsDir := fs.String("credentials-dir", defaultCredentialsDir, "directory credential files are written to")
 	unitPath := fs.String("unit-file", defaultUnitPath, "systemd unit file to check LoadCredential lines in")
-	if err := fs.Parse(args); err != nil {
+	if err := o.parseFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() > 1 {
-		return fmt.Errorf("usage: agent-task repos doctor [name]")
+		return badInput("name", "usage: agent-task repos doctor [name]")
 	}
 
 	cfg, err := config.Load(*configPath)
@@ -630,7 +741,7 @@ func runReposDoctor(args []string) error {
 			}
 		}
 		if found == nil {
-			return fmt.Errorf("repo %q is not in the registry", name)
+			return badInput("name", "repo %q is not in the registry", name)
 		}
 		repos = []config.Repo{*found}
 	}
@@ -645,22 +756,62 @@ func runReposDoctor(args []string) error {
 		return github.New(owner, repoName, token)
 	}
 
-	allOK := true
+	result := doctorResult{OK: true, Repos: []doctorRepo{}}
 	for _, r := range repos {
-		ok, lines := doctorCheckRepo(ctx, r, *credentialsDir, unitText, newChecker)
-		fmt.Printf("%s (%s/%s):\n", r.Name, r.Owner, r.Repo)
-		for _, line := range lines {
-			fmt.Println(line)
-		}
+		ok, checks := doctorCheckRepo(ctx, r, *credentialsDir, unitText, newChecker)
+		result.Repos = append(result.Repos, doctorRepo{Name: r.Name, Owner: r.Owner, Repo: r.Repo, OK: ok, Checks: checks})
 		if !ok {
-			allOK = false
+			result.OK = false
 		}
 	}
 
-	if !allOK {
+	if err := o.emit(result, func(w io.Writer) error {
+		for _, r := range result.Repos {
+			fmt.Fprintf(w, "%s (%s/%s):\n", r.Name, r.Owner, r.Repo)
+			for _, c := range r.Checks {
+				fmt.Fprintln(w, c.line())
+			}
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+
+	if !result.OK {
 		return fmt.Errorf("repos doctor: one or more checks failed")
 	}
 	return nil
+}
+
+// doctorResult is the output of the repos doctor command.
+type doctorResult struct {
+	OK    bool         `json:"ok"`
+	Repos []doctorRepo `json:"repos"`
+}
+
+// doctorRepo is the doctor result for one repo.
+type doctorRepo struct {
+	Name   string        `json:"name"`
+	Owner  string        `json:"owner"`
+	Repo   string        `json:"repo"`
+	OK     bool          `json:"ok"`
+	Checks []doctorCheck `json:"checks"`
+}
+
+// doctorCheck is the result of one doctor check on one repo. Check is one of
+// credential_file, unit_line, or github_access.
+type doctorCheck struct {
+	Check   string `json:"check"`
+	OK      bool   `json:"ok"`
+	Message string `json:"message"`
+}
+
+// line returns c as one indented line of readable text.
+func (c doctorCheck) line() string {
+	if c.OK {
+		return "  [ok]   " + c.Message
+	}
+	return "  [FAIL] " + c.Message
 }
 
 // doctorCheckRepo runs the three independent checks for one repo --
@@ -671,59 +822,58 @@ func runReposDoctor(args []string) error {
 // checker from the repo's owner/repo/token; production passes a
 // github.New-backed constructor, tests substitute a fake so nothing here
 // shells out to gh.
-func doctorCheckRepo(ctx context.Context, r config.Repo, credentialsDir, unitText string, newChecker func(owner, repoName, token string) repoAccessChecker) (allOK bool, lines []string) {
+func doctorCheckRepo(ctx context.Context, r config.Repo, credentialsDir, unitText string, newChecker func(owner, repoName, token string) repoAccessChecker) (allOK bool, checks []doctorCheck) {
 	allOK = true
+	add := func(check string, ok bool, format string, args ...any) {
+		if !ok {
+			allOK = false
+		}
+		checks = append(checks, doctorCheck{Check: check, OK: ok, Message: fmt.Sprintf(format, args...)})
+	}
 
 	credPath := filepath.Join(credentialsDir, r.TokenRef)
 	_, statErr := os.Stat(credPath)
 	credOK := statErr == nil
 	if credOK {
-		lines = append(lines, fmt.Sprintf("  [ok]   credential file exists: %s", credPath))
+		add("credential_file", true, "credential file exists: %s", credPath)
 	} else {
-		allOK = false
-		lines = append(lines, fmt.Sprintf(
-			"  [FAIL] credential file missing: %s — fix: agent-task creds set %s", credPath, r.TokenRef))
+		add("credential_file", false, "credential file missing: %s — fix: agent-task creds set %s", credPath, r.TokenRef)
 	}
 
 	if unitfile.HasLine(unitText, r.TokenRef) {
-		lines = append(lines, fmt.Sprintf("  [ok]   systemd unit has a LoadCredential line for %q", r.TokenRef))
+		add("unit_line", true, "systemd unit has a LoadCredential line for %q", r.TokenRef)
 	} else {
-		allOK = false
-		lines = append(lines, fmt.Sprintf(
-			"  [FAIL] systemd unit missing a LoadCredential line for %q — fix: agent-task creds set %s",
-			r.TokenRef, r.TokenRef))
+		add("unit_line", false, "systemd unit missing a LoadCredential line for %q — fix: agent-task creds set %s",
+			r.TokenRef, r.TokenRef)
 	}
 
 	if !credOK {
-		allOK = false
-		lines = append(lines, fmt.Sprintf(
-			"  [FAIL] live GitHub access: skipped, no credential file to read a token from — fix: agent-task creds set %s", r.TokenRef))
-		return allOK, lines
+		add("github_access", false,
+			"live GitHub access: skipped, no credential file to read a token from — fix: agent-task creds set %s", r.TokenRef)
+		return allOK, checks
 	}
 
 	data, err := os.ReadFile(credPath)
 	if err != nil {
-		allOK = false
-		lines = append(lines, fmt.Sprintf("  [FAIL] live GitHub access: could not read credential file %s: %v", credPath, err))
-		return allOK, lines
+		add("github_access", false, "live GitHub access: could not read credential file %s: %v", credPath, err)
+		return allOK, checks
 	}
 	token := strings.TrimSpace(string(data))
 
 	checker := newChecker(r.Owner, r.Repo, token)
 	if err := checker.CheckAccess(ctx); err != nil {
-		allOK = false
-		lines = append(lines, fmt.Sprintf(
-			"  [FAIL] live GitHub access to %s/%s: %v — repo unreachable with this token: could be a wrong/renamed repo OR a token pending org-owner approval; see docs/runbook/0001-agent-task-vm.md's pending-approval note, and verify the repo name/owner in config.yaml",
-			r.Owner, r.Repo, err))
+		add("github_access", false,
+			"live GitHub access to %s/%s: %v — repo unreachable with this token: could be a wrong/renamed repo OR a token pending org-owner approval; see docs/runbook/0001-agent-task-vm.md's pending-approval note, and verify the repo name/owner in config.yaml",
+			r.Owner, r.Repo, err)
 	} else {
-		lines = append(lines, fmt.Sprintf("  [ok]   live GitHub access to %s/%s", r.Owner, r.Repo))
+		add("github_access", true, "live GitHub access to %s/%s", r.Owner, r.Repo)
 	}
-	return allOK, lines
+	return allOK, checks
 }
 
-// confirm prompts the user on stdin for a y/n answer.
-func confirm(prompt string) (bool, error) {
-	fmt.Print(prompt)
+// confirm writes prompt to w and reads a y/n answer from stdin.
+func confirm(w io.Writer, prompt string) (bool, error) {
+	fmt.Fprint(w, prompt)
 	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
 	if err != nil && err != io.EOF {
 		return false, err
@@ -733,47 +883,70 @@ func confirm(prompt string) (bool, error) {
 }
 
 // runCreds dispatches to the creds subcommands.
-func runCreds(args []string) error {
+func runCreds(o *output, args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: agent-task creds set <ref> | agent-task creds list")
+		return badInput("", "usage: agent-task creds set <ref> | agent-task creds list")
 	}
 	switch args[0] {
 	case "set":
-		return runCredsSet(args[1:])
+		return runCredsSet(o, args[1:])
 	case "list":
-		return runCredsList(args[1:])
+		return runCredsList(o, args[1:])
 	default:
-		return fmt.Errorf("unknown creds subcommand %q (want set|list)", args[0])
+		return badInput("", "unknown creds subcommand %q (want set|list)", args[0])
 	}
+}
+
+// credsSetResult is the output of the creds set command. Restart is nil when
+// nothing changed, so no restart was needed.
+type credsSetResult struct {
+	Ref         string         `json:"ref"`
+	Path        string         `json:"path"`
+	FileChanged bool           `json:"file_changed"`
+	UnitChanged bool           `json:"unit_changed"`
+	Restart     *restartResult `json:"restart,omitempty"`
+}
+
+// writeCredsSetResult writes r as the readable text of the creds set command.
+func writeCredsSetResult(w io.Writer, r credsSetResult, unitPath string) error {
+	fmt.Fprintf(w, "wrote credential %q to %s\n", r.Ref, r.Path)
+	if r.UnitChanged {
+		fmt.Fprintf(w, "added LoadCredential line for %q to %s\n", r.Ref, unitPath)
+	}
+	if r.Restart == nil {
+		_, err := fmt.Fprintln(w, "no change: credential and unit were already up to date")
+		return err
+	}
+	return writeRestartResult(w, *r.Restart)
 }
 
 // runCredsSet writes a secret to the credentials directory and wires it into
 // the systemd unit's LoadCredential lines. The secret is read from stdin (the
 // default) or --from-file; there is no flag or positional argument for the
 // value itself, so it is never visible in the shell history or process list.
-func runCredsSet(args []string) error {
-	fs := flag.NewFlagSet("creds set", flag.ExitOnError)
+func runCredsSet(o *output, args []string) error {
+	fs := newFlagSet("creds set")
 	fromFile := fs.String("from-file", "", "read the secret from this file instead of stdin")
 	credentialsDir := fs.String("credentials-dir", defaultCredentialsDir, "directory to write the credential file into")
 	unitPath := fs.String("unit-file", defaultUnitPath, "systemd unit file to add the LoadCredential line to")
 	socket := fs.String("socket", config.DefaultSocketPath, "daemon socket path (for the in-flight task check)")
 	force := fs.Bool("force", false, "restart the daemon even if tasks are running")
-	if err := fs.Parse(args); err != nil {
+	if err := o.parseFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() != 1 {
-		return fmt.Errorf("usage: agent-task creds set <ref> [--from-file PATH]")
+		return badInput("ref", "usage: agent-task creds set <ref> [--from-file PATH]")
 	}
 	ref := fs.Arg(0)
 	if err := creds.ValidateRef(ref); err != nil {
-		return err
+		return badInput("ref", "%v", err)
 	}
 
 	var src io.Reader = os.Stdin
 	if *fromFile != "" {
 		f, err := os.Open(*fromFile)
 		if err != nil {
-			return fmt.Errorf("open --from-file: %w", err)
+			return badInput("from-file", "open --from-file: %v", err)
 		}
 		defer f.Close()
 		src = f
@@ -784,7 +957,7 @@ func runCredsSet(args []string) error {
 	}
 	data = trimTrailingNewline(data)
 	if len(data) == 0 {
-		return fmt.Errorf("secret is empty")
+		return badInput("secret", "secret is empty")
 	}
 
 	credPath := filepath.Join(*credentialsDir, ref)
@@ -798,17 +971,18 @@ func runCredsSet(args []string) error {
 		return err
 	}
 
-	fmt.Printf("wrote credential %q to %s\n", ref, credPath)
-	if unitChanged {
-		fmt.Printf("added LoadCredential line for %q to %s\n", ref, *unitPath)
+	result := credsSetResult{Ref: ref, Path: credPath, FileChanged: fileChanged, UnitChanged: unitChanged}
+	var restartErr error
+	if fileChanged || unitChanged {
+		var restart restartResult
+		restart, restartErr = maybeRestart(*socket, unitChanged, *force)
+		result.Restart = &restart
 	}
 
-	if !fileChanged && !unitChanged {
-		fmt.Println("no change: credential and unit were already up to date")
-		return nil
+	if err := o.emit(result, func(w io.Writer) error { return writeCredsSetResult(w, result, *unitPath) }); err != nil {
+		return err
 	}
-
-	return maybeRestart(*socket, unitChanged, *force)
+	return restartErr
 }
 
 // trimTrailingNewline strips a single trailing newline (and, if CRLF, the
@@ -903,65 +1077,93 @@ func restartBlockReason(running []string, tasksErr error) string {
 // errRestartSkipped signals that creds set wrote the credential
 // successfully but declined to restart the daemon -- in-flight tasks, or an
 // inconclusive in-flight check, blocked it without --force. The credential
-// write is not a failure, so main() maps this to its own exit code rather
-// than the generic failure exit code.
+// write is not a failure; classify maps this to exit 2, since rerunning with
+// --force is the fix.
 var errRestartSkipped = errors.New("restart skipped (see the message above); rerun with --force or restart manually")
+
+// restartResult says what creds set did about restarting the daemon. Status
+// is restarted, skipped (blocked without --force), or manual (systemctl
+// failed, so the operator must run Command). Output holds what systemctl
+// printed, if anything.
+type restartResult struct {
+	Status  string `json:"status"`
+	Reason  string `json:"reason,omitempty"`
+	Command string `json:"command,omitempty"`
+	Output  string `json:"output,omitempty"`
+}
+
+// writeRestartResult writes r as readable text.
+func writeRestartResult(w io.Writer, r restartResult) error {
+	switch r.Status {
+	case "restarted":
+		fmt.Fprintln(w, "restarted agent-taskd")
+	case "skipped":
+		fmt.Fprintf(w, "%s; not restarting\n", r.Reason)
+		fmt.Fprintf(w, "rerun with --force to restart anyway, or restart manually later: %s\n", r.Command)
+	default:
+		fmt.Fprintf(w, "%s:\n", r.Reason)
+		fmt.Fprintf(w, "  %s\n", r.Command)
+		if r.Output != "" {
+			fmt.Fprintf(w, "(systemctl said: %s)\n", r.Output)
+		}
+	}
+	return nil
+}
 
 // maybeRestart implements the self-service restart from issue #57's design
 // note: it runs `systemctl restart agent-taskd` itself, as the operator's
 // own action, rather than only printing a reminder. It checks the daemon's
 // own task list first so it doesn't kill an in-flight task; if the check is
-// blocked or inconclusive, it warns and requires --force. UX choice: when
+// blocked or inconclusive, it returns a skipped result with
+// errRestartSkipped and requires --force. UX choice: when
 // nothing is running it just restarts and informs the operator, with no
 // extra confirmation prompt -- running `creds set` is already the
 // operator's own explicit action. unitChanged controls whether it reloads
 // the unit first: `systemctl restart` alone does not reparse a unit file
 // that changed on disk, but a daemon-reload on every run (including a
 // no-op) would be unnecessary. If systemctl itself fails (no systemd, or no
-// permission -- expected in dev/test environments), it falls back to
-// printing the manual-restart reminder instead of erroring the command out:
-// the credential write already succeeded, which is the important part.
-func maybeRestart(socketPath string, unitChanged, force bool) error {
+// permission -- expected in dev/test environments), it returns a manual
+// result naming the command to run, with no error: the credential write
+// already succeeded, which is the important part.
+func maybeRestart(socketPath string, unitChanged, force bool) (restartResult, error) {
+	const restartCmd = "sudo systemctl restart agent-taskd"
 	running, tasksErr := inFlightTaskIDs(client.New(socketPath))
 	if reason := restartBlockReason(running, tasksErr); reason != "" && !force {
-		fmt.Printf("%s; not restarting\n", reason)
-		fmt.Println("rerun with --force to restart anyway, or restart manually later: sudo systemctl restart agent-taskd")
-		return errRestartSkipped
+		return restartResult{Status: "skipped", Reason: reason, Command: restartCmd}, errRestartSkipped
 	}
 
 	if unitChanged {
 		if out, err := exec.Command("systemctl", "daemon-reload").CombinedOutput(); err != nil {
-			fmt.Println("could not reload the systemd unit automatically; reload and restart manually for this change to take effect:")
-			fmt.Println("  sudo systemctl daemon-reload && sudo systemctl restart agent-taskd")
-			if msg := strings.TrimSpace(string(out)); msg != "" {
-				fmt.Printf("(systemctl said: %s)\n", msg)
-			}
-			return nil
+			return restartResult{
+				Status:  "manual",
+				Reason:  "could not reload the systemd unit automatically; reload and restart manually for this change to take effect",
+				Command: "sudo systemctl daemon-reload && " + restartCmd,
+				Output:  strings.TrimSpace(string(out)),
+			}, nil
 		}
 	}
 
 	if out, err := exec.Command("systemctl", "restart", "agent-taskd").CombinedOutput(); err != nil {
-		fmt.Println("could not restart agent-taskd automatically; restart it manually for this change to take effect:")
-		fmt.Println("  sudo systemctl restart agent-taskd")
-		if msg := strings.TrimSpace(string(out)); msg != "" {
-			fmt.Printf("(systemctl said: %s)\n", msg)
-		}
-		return nil
+		return restartResult{
+			Status:  "manual",
+			Reason:  "could not restart agent-taskd automatically; restart it manually for this change to take effect",
+			Command: restartCmd,
+			Output:  strings.TrimSpace(string(out)),
+		}, nil
 	}
 
-	fmt.Println("restarted agent-taskd")
-	return nil
+	return restartResult{Status: "restarted"}, nil
 }
 
 // runCredsList shows configured credential refs (names only, never values),
 // cross-referenced against the credentials directory and the systemd unit's
 // LoadCredential lines.
-func runCredsList(args []string) error {
-	fs := flag.NewFlagSet("creds list", flag.ExitOnError)
+func runCredsList(o *output, args []string) error {
+	fs := newFlagSet("creds list")
 	configPath := fs.String("config", defaultConfigPath, "path to config.yaml")
 	credentialsDir := fs.String("credentials-dir", defaultCredentialsDir, "directory credential files are written to")
 	unitPath := fs.String("unit-file", defaultUnitPath, "systemd unit file to check LoadCredential lines in")
-	if err := fs.Parse(args); err != nil {
+	if err := o.parseFlags(fs, args); err != nil {
 		return err
 	}
 
@@ -975,12 +1177,24 @@ func runCredsList(args []string) error {
 		return fmt.Errorf("read unit file %s: %w", *unitPath, err)
 	}
 
-	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "REF\tSTATUS")
+	list := []credsListEntry{}
 	for _, ref := range configTokenRefs(cfg) {
-		fmt.Fprintf(tw, "%s\t%s\n", ref, credStatus(*credentialsDir, unitText, ref))
+		list = append(list, credsListEntry{Ref: ref, Status: credStatus(*credentialsDir, unitText, ref)})
 	}
-	return tw.Flush()
+	return o.emit(list, func(w io.Writer) error {
+		tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+		fmt.Fprintln(tw, "REF\tSTATUS")
+		for _, e := range list {
+			fmt.Fprintf(tw, "%s\t%s\n", e.Ref, e.Status)
+		}
+		return tw.Flush()
+	})
+}
+
+// credsListEntry is one row of the creds list output.
+type credsListEntry struct {
+	Ref    string `json:"ref"`
+	Status string `json:"status"`
 }
 
 // configTokenRefs collects every token_ref named in config.yaml's repos and
@@ -1028,10 +1242,11 @@ func credStatus(credentialsDir, unitText, ref string) string {
 	}
 }
 
-func runLs(args []string) error {
-	fs := flag.NewFlagSet("ls", flag.ExitOnError)
+// runLs lists the daemon's tasks.
+func runLs(o *output, args []string) error {
+	fs := newFlagSet("ls")
 	socket := fs.String("socket", config.DefaultSocketPath, "daemon socket path")
-	if err := fs.Parse(args); err != nil {
+	if err := o.parseFlags(fs, args); err != nil {
 		return err
 	}
 
@@ -1039,10 +1254,15 @@ func runLs(args []string) error {
 	if err != nil {
 		return err
 	}
-	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tREPO_ID\tSOURCE\tSTATE\tCREATED")
-	for _, t := range tasks {
-		fmt.Fprintf(tw, "%s\t%d\t%s\t%s\t%s\n", t.ID, t.RepoID, t.Source, t.State, t.CreatedAt.Format(time.RFC3339))
+	if tasks == nil {
+		tasks = []store.Task{}
 	}
-	return tw.Flush()
+	return o.emit(tasks, func(w io.Writer) error {
+		tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+		fmt.Fprintln(tw, "ID\tREPO_ID\tSOURCE\tSTATE\tCREATED")
+		for _, t := range tasks {
+			fmt.Fprintf(tw, "%s\t%d\t%s\t%s\t%s\n", t.ID, t.RepoID, t.Source, t.State, t.CreatedAt.Format(time.RFC3339))
+		}
+		return tw.Flush()
+	})
 }
