@@ -115,6 +115,17 @@ func humanOutput() (*output, *bytes.Buffer) {
 	return &output{stdout: &buf, stderr: io.Discard, human: true}, &buf
 }
 
+// stubSystemctl puts a systemctl that does nothing and exits 0 first on
+// PATH, so creds set tests never reload or restart a real daemon.
+func stubSystemctl(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "systemctl"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatalf("write systemctl stub: %v", err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
 // checkLines renders doctor checks as their --human text lines.
 func checkLines(checks []doctorCheck) []string {
 	lines := make([]string, 0, len(checks))
@@ -129,6 +140,7 @@ func checkLines(checks []doctorCheck) []string {
 // --from-file (there is no value/positional flag to reject in the first
 // place -- the flag set simply has none).
 func TestRunCredsSet_RejectsBadRef(t *testing.T) {
+	stubSystemctl(t)
 	for _, ref := range []string{"../escape", "sub/token", `sub\token`, ".."} {
 		t.Run(ref, func(t *testing.T) {
 			o, _ := humanOutput()
@@ -161,6 +173,7 @@ func writeUnitFixture(t *testing.T) string {
 // unreachable and the command proceeds to (fail to) restart without
 // returning an error -- the credential write already succeeded.
 func TestRunCredsSet_WritesFileAndUnitLine(t *testing.T) {
+	stubSystemctl(t)
 	credDir := t.TempDir()
 	unitPath := writeUnitFixture(t)
 	const secret = "s3cr3t-value\n"
@@ -221,6 +234,7 @@ func TestRunCredsSet_WritesFileAndUnitLine(t *testing.T) {
 // set again with the same secret must not rewrite the credential file or
 // duplicate the unit line.
 func TestRunCredsSet_IdempotentSecondRun(t *testing.T) {
+	stubSystemctl(t)
 	credDir := t.TempDir()
 	unitPath := writeUnitFixture(t)
 	const secret = "same-secret\n"
@@ -278,6 +292,7 @@ func TestRunCredsSet_IdempotentSecondRun(t *testing.T) {
 // brought back to 0600 explicitly, regardless of whether its content also
 // changed.
 func TestRunCredsSet_EnforcesModeOnRewrite(t *testing.T) {
+	stubSystemctl(t)
 	credDir := t.TempDir()
 	unitPath := writeUnitFixture(t)
 	const secret = "same-secret\n"
@@ -565,6 +580,7 @@ func TestRunCredsList_CrossReference(t *testing.T) {
 // anywhere contains a literal secret value, across every creds set path
 // exercised in this file.
 func TestNoSecretLeakage(t *testing.T) {
+	stubSystemctl(t)
 	const secret = "do-not-leak-this-98213"
 	credDir := t.TempDir()
 	unitPath := writeUnitFixture(t)

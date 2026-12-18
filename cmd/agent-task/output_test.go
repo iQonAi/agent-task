@@ -14,6 +14,7 @@ import (
 
 	"github.com/iQonAi/agent-task/internal/api"
 	"github.com/iQonAi/agent-task/internal/controller"
+	"github.com/iQonAi/agent-task/internal/pool"
 	"github.com/iQonAi/agent-task/internal/store"
 )
 
@@ -31,10 +32,18 @@ func serveSocket(t *testing.T, handler http.Handler) string {
 	return sock
 }
 
-// fakeSubmitter accepts every submit as task t1 and cancels only t1.
-type fakeSubmitter struct{}
+// fakeSubmitter accepts every submit as task t1, or fails it with
+// submitErr when set, and cancels only t1.
+type fakeSubmitter struct {
+	submitErr error
+}
 
-func (fakeSubmitter) Submit(api.SubmitRequest) (string, error) { return "t1", nil }
+func (f fakeSubmitter) Submit(api.SubmitRequest) (string, error) {
+	if f.submitErr != nil {
+		return "", f.submitErr
+	}
+	return "t1", nil
+}
 
 func (fakeSubmitter) Cancel(id string) error {
 	if id != "t1" {
@@ -46,6 +55,12 @@ func (fakeSubmitter) Cancel(id string) error {
 // testDaemon runs the real api.Server on a temp socket, backed by a store
 // that holds one repo (agent-task) and one task (t1), and returns the socket.
 func testDaemon(t *testing.T) string {
+	t.Helper()
+	return testDaemonWith(t, fakeSubmitter{})
+}
+
+// testDaemonWith is testDaemon with the given submitter.
+func testDaemonWith(t *testing.T, sub api.Submitter) string {
 	t.Helper()
 	st, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
@@ -65,7 +80,7 @@ func testDaemon(t *testing.T) string {
 	if err := st.InsertEvent("t1", "created", "task created"); err != nil {
 		t.Fatalf("seed event: %v", err)
 	}
-	return serveSocket(t, api.NewServer(st, fakeSubmitter{}).Handler())
+	return serveSocket(t, api.NewServer(st, sub).Handler())
 }
 
 // runCLI runs the CLI with args and returns its exit code, stdout, and stderr.
@@ -86,6 +101,11 @@ func TestExitCodes(t *testing.T) {
 		w.Write([]byte(`{"error":{"code":"internal","message":"database is locked"}}`))
 	}))
 	missing := filepath.Join(t.TempDir(), "missing.sock")
+	fullQueue := testDaemonWith(t, fakeSubmitter{submitErr: &api.UnavailableError{Err: pool.ErrQueueFull}})
+	doctorConfig := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(doctorConfig, []byte("repos:\n  - {name: a, owner: o, repo: r, token_ref: gh-token-a}\n"), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
 
 	cases := []struct {
 		name      string
@@ -102,6 +122,17 @@ func TestExitCodes(t *testing.T) {
 		{name: "2 daemon 4xx", args: []string{"status", "--socket", sock, "nope"}, wantCode: exitBadInput, wantError: "not_found"},
 		{name: "3 daemon unreachable", args: []string{"ls", "--socket", missing}, wantCode: exitUnreachable, wantError: "daemon_unreachable"},
 		{name: "5 daemon 5xx", args: []string{"ls", "--socket", broken}, wantCode: exitInternal, wantError: "internal"},
+		{
+			name:     "5 full queue",
+			args:     []string{"submit", "--socket", fullQueue, "--repo", "agent-task", "--agent", "mock", "--task", "x"},
+			wantCode: exitInternal, wantError: "unavailable",
+		},
+		{
+			name: "5 doctor checks failed",
+			args: []string{"repos", "doctor", "--config", doctorConfig,
+				"--credentials-dir", t.TempDir(), "--unit-file", writeUnitFixture(t)},
+			wantCode: exitInternal, wantError: "checks_failed",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -142,6 +173,7 @@ func TestHumanErrorIsText(t *testing.T) {
 // with no flag it must print valid JSON, and with --human it must print the
 // readable text instead.
 func TestCommandsJSONAndHuman(t *testing.T) {
+	stubSystemctl(t)
 	ghDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(ghDir, "gh"), []byte(doctorGhStub), 0o755); err != nil {
 		t.Fatalf("write gh stub: %v", err)
@@ -248,7 +280,7 @@ func TestCommandsJSONAndHuman(t *testing.T) {
 					"--credentials-dir", t.TempDir(), "--unit-file", writeUnitFixture(t),
 					"--socket", filepath.Join(t.TempDir(), "missing.sock"), "new-ref"}
 			},
-			jsonWant:  `"unit_changed":true`,
+			jsonWant:  `"unit_changed":true,"restart":{"status":"restarted"}`,
 			humanWant: `wrote credential "new-ref"`,
 		},
 	}
@@ -301,5 +333,65 @@ func TestRunResultJSONAndHuman(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), "pr:       https://github.com/o/r/pull/1") {
 		t.Fatalf("human = %q, want a pr: line", buf.String())
+	}
+}
+
+// TestClassifyTypedErrors covers the CLI's own typed errors: each maps to
+// its own error code and exit code.
+func TestClassifyTypedErrors(t *testing.T) {
+	cases := []struct {
+		name     string
+		err      error
+		wantExit int
+		wantCode string
+	}{
+		{name: "task not completed", err: &taskNotCompletedError{State: "Failed", ExitCode: 1}, wantExit: exitInternal, wantCode: "task_not_completed"},
+		{name: "doctor checks failed", err: errChecksFailed, wantExit: exitInternal, wantCode: "checks_failed"},
+		{name: "restart skipped", err: errRestartSkipped, wantExit: exitBadInput, wantCode: "restart_skipped"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			exit, detail := classify(tc.err)
+			if exit != tc.wantExit || detail.Code != tc.wantCode {
+				t.Fatalf("classify = (%d, %q), want (%d, %q)", exit, detail.Code, tc.wantExit, tc.wantCode)
+			}
+		})
+	}
+}
+
+// TestSplitHuman covers the reserved --human flag: its spellings, explicit
+// true and false values, a bad value, and that args after "--" stay as given.
+func TestSplitHuman(t *testing.T) {
+	cases := []struct {
+		name      string
+		args      []string
+		wantHuman bool
+		wantRest  []string
+		wantErr   bool
+	}{
+		{name: "absent", args: []string{"ls"}, wantRest: []string{"ls"}},
+		{name: "before the command", args: []string{"--human", "ls"}, wantHuman: true, wantRest: []string{"ls"}},
+		{name: "after the command", args: []string{"ls", "-human"}, wantHuman: true, wantRest: []string{"ls"}},
+		{name: "explicit true", args: []string{"ls", "--human=true"}, wantHuman: true, wantRest: []string{"ls"}},
+		{name: "explicit false", args: []string{"--human", "ls", "--human=false"}, wantRest: []string{"ls"}},
+		{name: "kept after --", args: []string{"ls", "--", "--human"}, wantRest: []string{"ls", "--", "--human"}},
+		{name: "bad value", args: []string{"ls", "--human=yes"}, wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			human, rest, err := splitHuman(tc.args)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("splitHuman(%q) error = nil, want an error", tc.args)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("splitHuman(%q) error = %v", tc.args, err)
+			}
+			if human != tc.wantHuman || strings.Join(rest, " ") != strings.Join(tc.wantRest, " ") {
+				t.Fatalf("splitHuman(%q) = (%v, %q), want (%v, %q)", tc.args, human, rest, tc.wantHuman, tc.wantRest)
+			}
+		})
 	}
 }

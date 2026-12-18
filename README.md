@@ -167,13 +167,24 @@ agent-task cancel <task-id>
 ```
 
 Every command prints JSON on stdout by default, so a script or agent can
-parse it; add `--human` anywhere on the command line for readable text. A
-failed command prints `{"error":{"code":"...","message":"...","field":"..."}}`
-on stderr (`field` is optional); with `--human` it prints one
-`agent-task: ...` line instead. The exit code says what happened: `0`
-worked, `2` bad input (a bad flag or argument, or the daemon rejected the
-request), `3` the daemon socket could not be reached, `5` internal error
-(including a daemon 5xx answer).
+parse it; add `--human` anywhere on the command line (before any `--`) for
+readable text. `--human` also takes `--human=true` or `--human=false`. The
+flag is reserved: no command uses the name for anything else. A failed
+command prints `{"error":{"code":"...","message":"...","field":"..."}}` on
+stderr (`field` is optional); with `--human` it prints one
+`agent-task: ...` line instead. The exit code says what happened:
+
+| Exit | Meaning | Error codes |
+| ---- | ------- | ----------- |
+| `0` | worked | |
+| `2` | bad input: a bad flag or argument, or the daemon rejected the request (4xx) | `bad_input`, the daemon's 4xx code |
+| `2` | `creds set` wrote the credential but skipped the daemon restart (tasks running, or the check was inconclusive); rerun with `--force` or restart by hand | `restart_skipped` |
+| `3` | the daemon socket could not be reached | `daemon_unreachable` |
+| `5` | `repos doctor` found a failed check (the output lists which) | `checks_failed` |
+| `5` | `run` finished, but the task did not reach Completed | `task_not_completed` |
+| `5` | internal error, including a daemon 5xx answer (such as a full task queue) | `internal`, `unavailable` |
+
+IQONAI-268 moves `task_not_completed` to exit code 1 or 4.
 
 The client commands (`repos`, `ls`, `submit`, `status`, `cancel`) accept
 `--socket PATH` to point at a non-default socket (default:

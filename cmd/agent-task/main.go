@@ -53,18 +53,14 @@ func main() {
 }
 
 // run executes one CLI call and returns its exit code. args excludes the
-// program name. A --human token anywhere in args selects text output; the
-// default is JSON.
+// program name. The default output is JSON; see splitHuman for --human.
 func run(args []string, stdout, stderr io.Writer) int {
 	o := &output{stdout: stdout, stderr: stderr}
-	var rest []string
-	for _, a := range args {
-		if a == "--human" || a == "-human" {
-			o.human = true
-			continue
-		}
-		rest = append(rest, a)
+	human, rest, err := splitHuman(args)
+	if err != nil {
+		return o.fail(err)
 	}
+	o.human = human
 	if len(rest) == 0 {
 		if o.human {
 			usage(stderr)
@@ -72,7 +68,6 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return o.fail(badInput("", "missing command (run agent-task --human for usage)"))
 	}
 
-	var err error
 	switch rest[0] {
 	case "serve":
 		err = runServe(o, rest[1:])
@@ -103,11 +98,38 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return o.fail(err)
 }
 
+// splitHuman takes the reserved --human flag out of args, anywhere before a
+// "--" argument, and returns the remaining args. --human and -human mean
+// true; --human=true and --human=false set it explicitly. Args after "--"
+// are kept as given.
+func splitHuman(args []string) (human bool, rest []string, err error) {
+	for i, a := range args {
+		if a == "--" {
+			return human, append(rest, args[i:]...), nil
+		}
+		name, value, hasValue := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(a, "-"), "-"), "=")
+		if !strings.HasPrefix(a, "-") || name != "human" {
+			rest = append(rest, a)
+			continue
+		}
+		switch {
+		case !hasValue, value == "true":
+			human = true
+		case value == "false":
+			human = false
+		default:
+			return false, nil, badInput("human", "--human takes true or false, got %q", value)
+		}
+	}
+	return human, rest, nil
+}
+
 // usage writes the command summary to w.
 func usage(w io.Writer) {
 	fmt.Fprint(w, `agent-task - coding agent orchestrator
 
-Output is JSON by default; add --human anywhere for readable text.
+Output is JSON by default; add --human anywhere (before any --) for readable
+text. --human is reserved: no command uses it for anything else.
 Exit codes: 0 worked, 2 bad input, 3 daemon not reachable, 5 internal error.
 
 usage:
@@ -468,12 +490,24 @@ func runRun(o *output, args []string) error {
 	}
 
 	if out.State != controller.StateCompleted {
-		if out.Error != "" {
-			return fmt.Errorf("task did not complete (state=%s, exit=%d): %s", out.State, out.ExitCode, out.Error)
-		}
-		return fmt.Errorf("task did not complete (state=%s, exit=%d)", out.State, out.ExitCode)
+		return &taskNotCompletedError{State: out.State, ExitCode: out.ExitCode, Reason: out.Error}
 	}
 	return nil
+}
+
+// taskNotCompletedError is returned by run when the task ended in a state
+// other than Completed. Reason is why it failed, when known.
+type taskNotCompletedError struct {
+	State    string
+	ExitCode int
+	Reason   string
+}
+
+func (e *taskNotCompletedError) Error() string {
+	if e.Reason != "" {
+		return fmt.Sprintf("task did not complete (state=%s, exit=%d): %s", e.State, e.ExitCode, e.Reason)
+	}
+	return fmt.Sprintf("task did not complete (state=%s, exit=%d)", e.State, e.ExitCode)
 }
 
 // runServe parses the serve flags and runs the daemon until SIGINT/SIGTERM.
@@ -778,10 +812,14 @@ func runReposDoctor(o *output, args []string) error {
 	}
 
 	if !result.OK {
-		return fmt.Errorf("repos doctor: one or more checks failed")
+		return errChecksFailed
 	}
 	return nil
 }
+
+// errChecksFailed is returned by repos doctor when any check failed. The
+// failed checks are in the command's output.
+var errChecksFailed = errors.New("repos doctor: one or more checks failed")
 
 // doctorResult is the output of the repos doctor command.
 type doctorResult struct {
@@ -1079,7 +1117,7 @@ func restartBlockReason(running []string, tasksErr error) string {
 // inconclusive in-flight check, blocked it without --force. The credential
 // write is not a failure; classify maps this to exit 2, since rerunning with
 // --force is the fix.
-var errRestartSkipped = errors.New("restart skipped (see the message above); rerun with --force or restart manually")
+var errRestartSkipped = errors.New("credential written, but the daemon restart was skipped (the output says why); rerun with --force or restart manually")
 
 // restartResult says what creds set did about restarting the daemon. Status
 // is restarted, skipped (blocked without --force), or manual (systemctl
