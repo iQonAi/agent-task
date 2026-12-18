@@ -1,6 +1,7 @@
 package client
 
 import (
+	"errors"
 	"net"
 	"net/http"
 	"path/filepath"
@@ -43,13 +44,38 @@ func TestErrorStatusIsReported(t *testing.T) {
 		http.Error(w, "boom", http.StatusInternalServerError)
 	}))
 
-	if _, err := New(sock).Tasks(); err == nil {
-		t.Fatalf("expected an error for a 500 response, got nil")
+	_, err := New(sock).Tasks()
+	var de *Error
+	if !errors.As(err, &de) {
+		t.Fatalf("err = %v, want a *client.Error", err)
+	}
+	if de.Status != http.StatusInternalServerError || de.Code != "internal" || de.Message != "boom" {
+		t.Fatalf("got %+v, want status 500, code internal, message boom", de)
+	}
+}
+
+func TestJSONErrorBodyIsDecoded(t *testing.T) {
+	sock := fakeDaemon(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		w.Write([]byte(`{"error":{"code":"bad_request","message":"repo is not registered","field":"repo"}}`))
+	}))
+
+	_, err := New(sock).Submit("nope", "mock", "x", 0)
+	var de *Error
+	if !errors.As(err, &de) {
+		t.Fatalf("err = %v, want a *client.Error", err)
+	}
+	want := Error{Status: 400, Code: "bad_request", Message: "repo is not registered", Field: "repo"}
+	if *de != want {
+		t.Fatalf("got %+v, want %+v", *de, want)
 	}
 }
 
 func TestNoDaemonIsAnError(t *testing.T) {
-	if _, err := New(filepath.Join(t.TempDir(), "nope.sock")).Repos(); err == nil {
-		t.Fatalf("expected an error when the sock does not exist, got nil")
+	_, err := New(filepath.Join(t.TempDir(), "nope.sock")).Repos()
+	var ue *UnreachableError
+	if !errors.As(err, &ue) {
+		t.Fatalf("err = %v, want a *client.UnreachableError", err)
 	}
 }

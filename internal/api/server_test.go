@@ -79,3 +79,17 @@ func TestMethodNotAllowed(t *testing.T) {
 		t.Errorf("POST status = %d, want 405", rec.Code)
 	}
 }
+
+func TestErrorBodyShape(t *testing.T) {
+	rec := get(t, newTestServer(t), "/v1/tasks/nope")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404", rec.Code)
+	}
+	var body ErrorBody
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode: %v (body %s)", err, rec.Body)
+	}
+	if body.Error.Code != "not_found" || body.Error.Message == "" {
+		t.Fatalf("error = %+v, want code not_found and a message", body.Error)
+	}
+}

@@ -152,7 +152,38 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	}
 }
 
-func writeError(w http.ResponseWriter, code int, err error) {
+// ErrorBody is the JSON body the daemon sends with every error status.
+type ErrorBody struct {
+	Error ErrorDetail `json:"error"`
+}
+
+// ErrorDetail says what went wrong. Code is a stable name a program can
+// match on, Message is for people, and Field, when set, names the request
+// field at fault.
+type ErrorDetail struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+	Field   string `json:"field,omitempty"`
+}
+
+// CodeForStatus returns the error code the daemon uses for an HTTP status.
+func CodeForStatus(status int) string {
+	switch {
+	case status == http.StatusNotFound:
+		return "not_found"
+	case status == http.StatusMethodNotAllowed:
+		return "method_not_allowed"
+	case status == http.StatusServiceUnavailable:
+		return "unavailable"
+	case status >= 500:
+		return "internal"
+	default:
+		return "bad_request"
+	}
+}
+
+// writeError logs err and sends it as an ErrorBody with the given status.
+func writeError(w http.ResponseWriter, status int, err error) {
 	slog.Error("request failed", "error", err)
-	writeJSON(w, code, map[string]string{"error": err.Error()})
+	writeJSON(w, status, ErrorBody{Error: ErrorDetail{Code: CodeForStatus(status), Message: err.Error()}})
 }
