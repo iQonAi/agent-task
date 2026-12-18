@@ -2,9 +2,11 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/iQonAi/agent-task/internal/store"
@@ -91,5 +93,43 @@ func TestErrorBodyShape(t *testing.T) {
 	}
 	if body.Error.Code != "not_found" || body.Error.Message == "" {
 		t.Fatalf("error = %+v, want code not_found and a message", body.Error)
+	}
+}
+
+// errSubmitter fails every Submit with err.
+type errSubmitter struct{ err error }
+
+func (f errSubmitter) Submit(SubmitRequest) (string, error) { return "", f.err }
+
+func (f errSubmitter) Cancel(string) error { return nil }
+
+func TestSubmitErrorStatus(t *testing.T) {
+	cases := []struct {
+		name      string
+		err       error
+		wantCode  int
+		wantField string
+	}{
+		{name: "validation is 400", err: &ValidationError{Field: "repo", Message: "unknown repo"}, wantCode: http.StatusBadRequest, wantField: "repo"},
+		{name: "unavailable is 503", err: &UnavailableError{Err: errors.New("task queue full")}, wantCode: http.StatusServiceUnavailable},
+		{name: "anything else is 500", err: errors.New("disk full"), wantCode: http.StatusInternalServerError},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := NewServer(newTestServer(t).store, errSubmitter{err: tc.err})
+			req := httptest.NewRequest(http.MethodPost, "/v1/tasks", strings.NewReader(`{"repo":"x","agent":"mock","task":"t"}`))
+			rec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rec, req)
+			if rec.Code != tc.wantCode {
+				t.Fatalf("status = %d, want %d", rec.Code, tc.wantCode)
+			}
+			var body ErrorBody
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+				t.Fatalf("decode: %v (body %s)", err, rec.Body)
+			}
+			if body.Error.Field != tc.wantField || body.Error.Message != tc.err.Error() {
+				t.Fatalf("error = %+v, want field %q and message %q", body.Error, tc.wantField, tc.err.Error())
+			}
+		})
 	}
 }

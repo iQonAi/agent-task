@@ -22,6 +22,25 @@ type SubmitRequest struct {
 	Issue int    `json:"issue,omitempty"`
 }
 
+// ValidationError is a Submit error caused by the request itself. The
+// server answers it with 400; Field names the request field at fault.
+type ValidationError struct {
+	Field   string
+	Message string
+}
+
+func (e *ValidationError) Error() string { return e.Message }
+
+// UnavailableError is a Submit error caused by the daemon being unable to
+// take work right now, such as a full queue. The server answers it with 503.
+type UnavailableError struct {
+	Err error
+}
+
+func (e *UnavailableError) Error() string { return e.Err.Error() }
+
+func (e *UnavailableError) Unwrap() error { return e.Err }
+
 // Submitter enqueues and cancels tasks. Implemented by the daemon; nil for the
 // read-only server (M0/M1 tests).
 type Submitter interface {
@@ -64,10 +83,25 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	id, err := s.sub.Submit(sr)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err)
+		writeError(w, submitStatus(err), err)
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]string{"task_id": id})
+}
+
+// submitStatus returns the HTTP status for a Submit error: 400 for a
+// ValidationError, 503 for an UnavailableError, and 500 for anything else.
+func submitStatus(err error) int {
+	var invalid *ValidationError
+	var unavailable *UnavailableError
+	switch {
+	case errors.As(err, &invalid):
+		return http.StatusBadRequest
+	case errors.As(err, &unavailable):
+		return http.StatusServiceUnavailable
+	default:
+		return http.StatusInternalServerError
+	}
 }
 
 func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
@@ -183,7 +217,13 @@ func CodeForStatus(status int) string {
 }
 
 // writeError logs err and sends it as an ErrorBody with the given status.
+// A ValidationError also fills in the body's field.
 func writeError(w http.ResponseWriter, status int, err error) {
 	slog.Error("request failed", "error", err)
-	writeJSON(w, status, ErrorBody{Error: ErrorDetail{Code: CodeForStatus(status), Message: err.Error()}})
+	detail := ErrorDetail{Code: CodeForStatus(status), Message: err.Error()}
+	var invalid *ValidationError
+	if errors.As(err, &invalid) {
+		detail.Field = invalid.Field
+	}
+	writeJSON(w, status, ErrorBody{Error: detail})
 }

@@ -2,7 +2,7 @@ package pool
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"sync"
 	"time"
 
@@ -49,6 +49,12 @@ func New(ctx context.Context, run RunFunc, workers, queue int) *Pool {
 	return p
 }
 
+// ErrShuttingDown is returned by Submit once the pool's context is done.
+var ErrShuttingDown = errors.New("pool is shutting down")
+
+// ErrQueueFull is returned by Submit when the job queue has no free slot.
+var ErrQueueFull = errors.New("task queue full")
+
 // Submit enqueues a task. It never blocks the caller: a full queue is an error,
 // not a stall (the caller is the socket handler).
 func (p *Pool) Submit(req controller.Request) error {
@@ -59,12 +65,12 @@ func (p *Pool) Submit(req controller.Request) error {
 	select {
 	case <-p.ctx.Done():
 		p.forget(req.TaskID)
-		return fmt.Errorf("pool is shutting down")
+		return ErrShuttingDown
 	case p.jobs <- req:
 		return nil
 	default:
 		p.forget(req.TaskID)
-		return fmt.Errorf("task queue full")
+		return ErrQueueFull
 	}
 }
 
