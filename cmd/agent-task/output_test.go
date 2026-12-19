@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net"
 	"net/http"
 	"os"
@@ -454,9 +453,8 @@ func TestIndexRunFailure(t *testing.T) {
 	if err == nil {
 		t.Fatal("index into a data dir that is a file: want an error")
 	}
-	exit, detail := classify(&exitError{exit: exitInternal, code: "index_failed",
-		err: fmt.Errorf("task t9 ran but could not be recorded in the store; do not run it again: %w", err)})
-	if exit != exitInternal || detail.Code != "index_failed" || !strings.Contains(detail.Message, "do not run it again") {
+	exit, detail := classify(indexFailed("t9", err))
+	if exit != exitInternal || detail.Code != "index_failed" || !strings.Contains(detail.Message, "task t9 ran but could not be recorded in the store; do not run it again") {
 		t.Fatalf("classify = (%d, %+v), want (5, index_failed)", exit, detail)
 	}
 }

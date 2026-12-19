@@ -427,8 +427,7 @@ func runRun(o *output, args []string) error {
 
 	repoRow := store.Repo{Name: rName, Owner: rOwner, Repo: rRepo, DefaultBranch: rBranch, TokenRef: rTokenRef}
 	if err := indexRun(dd, repoRow, req.TaskID, *agentName, out); err != nil {
-		return &exitError{exit: exitInternal, code: "index_failed",
-			err: fmt.Errorf("task %s ran but could not be recorded in the store; do not run it again: %w", req.TaskID, err)}
+		return indexFailed(req.TaskID, err)
 	}
 
 	if out.State != controller.StateCompleted {
@@ -481,6 +480,15 @@ func indexRun(dataDir string, repoRow store.Repo, taskID, agentName string, out 
 		return st.SetTaskPRURL(taskID, out.PRURL)
 	}
 	return nil
+}
+
+// indexFailed returns the error run gives when task taskID ran, and its
+// result was printed, but err kept it from being recorded in the store.
+// Running the task again would repeat its work and may open a second pull
+// request.
+func indexFailed(taskID string, err error) error {
+	return &exitError{exit: exitInternal, code: "index_failed",
+		err: fmt.Errorf("task %s ran but could not be recorded in the store; do not run it again: %w", taskID, err)}
 }
 
 // runServe parses the serve flags and runs the daemon until SIGINT/SIGTERM.
