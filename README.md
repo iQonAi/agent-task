@@ -182,6 +182,7 @@ stderr (`field` is optional); with `--human` it prints one
 | `2` | bad input: a bad flag or argument, or the daemon rejected the request (3xx or 4xx) | `bad_input`, `not_found`, `method_not_allowed` |
 | `3` | the daemon socket could not be reached | `daemon_unreachable` |
 | `5` | `run` finished, but the task did not reach Completed | `task_not_completed` |
+| `5` | `run` finished and printed its result, but could not record the task; do not run it again | `index_failed` |
 | `5` | internal error, including a daemon 5xx answer (such as a full task queue) | `internal`, `unavailable` |
 
 IQONAI-268 moves `task_not_completed` to exit code 1 or 4.

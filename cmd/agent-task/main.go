@@ -427,17 +427,26 @@ func runRun(o *output, args []string) error {
 		return err
 	}
 
-	// Index the run in the store (issue #11: artifacts captured and indexed).
-	// Same DB the daemon opens; the standalone run and `ls` share it.
-	st, err := store.Open(filepath.Join(dd, "agent-task.db"))
+	repoRow := store.Repo{Name: rName, Owner: rOwner, Repo: rRepo, DefaultBranch: rBranch, TokenRef: rTokenRef}
+	if err := indexRun(dd, repoRow, req.TaskID, *agentName, out); err != nil {
+		return &indexFailedError{TaskID: req.TaskID, Err: err}
+	}
+
+	if out.State != controller.StateCompleted {
+		return &taskNotCompletedError{State: out.State, ExitCode: out.ExitCode, Reason: out.Error}
+	}
+	return nil
+}
+
+// indexRun records a finished run, its repo and its artifacts in the store
+// under dataDir, the same database the daemon and ls use.
+func indexRun(dataDir string, repoRow store.Repo, taskID, agentName string, out controller.Outcome) error {
+	st, err := store.Open(filepath.Join(dataDir, "agent-task.db"))
 	if err != nil {
 		return err
 	}
 	defer st.Close()
-	if err := st.UpsertRepo(store.Repo{
-		Name: rName, Owner: rOwner, Repo: rRepo,
-		DefaultBranch: rBranch, TokenRef: rTokenRef,
-	}); err != nil {
+	if err := st.UpsertRepo(repoRow); err != nil {
 		return err
 	}
 	repos, err := st.ListRepos()
@@ -446,36 +455,44 @@ func runRun(o *output, args []string) error {
 	}
 	var repoID int64
 	for _, r := range repos {
-		if r.Name == rName {
+		if r.Name == repoRow.Name {
 			repoID = r.ID
 			break
 		}
 	}
 	if err := st.CreateTask(store.NewTask{
-		ID: req.TaskID, RepoID: repoID, Source: "manual", Agent: *agentName,
+		ID: taskID, RepoID: repoID, Source: "manual", Agent: agentName,
 		Branch: out.Branch, HostWorktree: out.Worktree,
 	}); err != nil {
 		return err
 	}
-	if err := st.UpdateTaskState(req.TaskID, out.State); err != nil {
+	if err := st.UpdateTaskState(taskID, out.State); err != nil {
 		return err
 	}
 	for _, a := range out.Artifacts {
-		if err := st.InsertArtifact(req.TaskID, a.Kind, a.Path); err != nil {
+		if err := st.InsertArtifact(taskID, a.Kind, a.Path); err != nil {
 			return err
 		}
 	}
 	if out.PRURL != "" {
-		if err := st.SetTaskPRURL(req.TaskID, out.PRURL); err != nil {
-			return err
-		}
-	}
-
-	if out.State != controller.StateCompleted {
-		return &taskNotCompletedError{State: out.State, ExitCode: out.ExitCode, Reason: out.Error}
+		return st.SetTaskPRURL(taskID, out.PRURL)
 	}
 	return nil
 }
+
+// indexFailedError is returned by run when the task ran, and its result was
+// printed, but the task could not be recorded in the store. Running the task
+// again would repeat its work and may open a second pull request.
+type indexFailedError struct {
+	TaskID string
+	Err    error
+}
+
+func (e *indexFailedError) Error() string {
+	return fmt.Sprintf("task %s ran but could not be recorded in the store; do not run it again: %v", e.TaskID, e.Err)
+}
+
+func (e *indexFailedError) Unwrap() error { return e.Err }
 
 // taskNotCompletedError is returned by run when the task ended in a state
 // other than Completed. Reason is why it failed, when known.

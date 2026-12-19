@@ -423,8 +423,7 @@ func TestClassifyTypedErrors(t *testing.T) {
 		wantCode string
 	}{
 		{name: "task not completed", err: &taskNotCompletedError{State: "Failed", ExitCode: 1}, wantExit: exitInternal, wantCode: "task_not_completed"},
-		{name: "doctor checks failed", err: errChecksFailed, wantExit: exitFailed, wantCode: "checks_failed"},
-	}
+		{name: "doctor checks failed", err: errChecksFailed, wantExit: exitFailed, wantCode: "checks_failed"},	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			exit, detail := classify(tc.err)
@@ -432,6 +431,30 @@ func TestClassifyTypedErrors(t *testing.T) {
 				t.Fatalf("classify = (%d, %q), want (%d, %q)", exit, detail.Code, tc.wantExit, tc.wantCode)
 			}
 		})
+	}
+}
+
+// TestIndexRunFailure covers a run whose store cannot be written: indexRun
+// returns an error, and once run wraps it the CLI exits 5 with index_failed,
+// so a caller can tell it apart from an error worth retrying.
+func TestIndexRunFailure(t *testing.T) {
+	out := controller.Outcome{State: controller.StateCompleted, PRURL: "https://github.com/o/r/pull/1"}
+	repoRow := store.Repo{Name: "r", Owner: "o", Repo: "r", DefaultBranch: "main"}
+	if err := indexRun(t.TempDir(), repoRow, "t9", "mock", out); err != nil {
+		t.Fatalf("index into a writable data dir: %v", err)
+	}
+
+	notADir := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(notADir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := indexRun(notADir, repoRow, "t9", "mock", out)
+	if err == nil {
+		t.Fatal("index into a data dir that is a file: want an error")
+	}
+	exit, detail := classify(&indexFailedError{TaskID: "t9", Err: err})
+	if exit != exitInternal || detail.Code != "index_failed" || !strings.Contains(detail.Message, "do not run it again") {
+		t.Fatalf("classify = (%d, %+v), want (5, index_failed)", exit, detail)
 	}
 }
 
