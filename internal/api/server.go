@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 
@@ -68,8 +69,40 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/tasks/{id}", s.handleTaskStatus)
 	mux.HandleFunc("POST /v1/tasks", s.handleSubmit)
 	mux.HandleFunc("POST /v1/tasks/{id}/cancel", s.handleCancel)
-	return mux
+	return jsonRouteErrors(mux)
 }
+
+// jsonRouteErrors wraps mux so the answers it makes on its own, 404 for an
+// unknown path and 405 for a wrong method, come back as an ErrorBody (codes
+// not_found and method_not_allowed) instead of plain text. Matched routes
+// pass through unchanged.
+func jsonRouteErrors(mux *http.ServeMux) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, pattern := mux.Handler(r); pattern != "" {
+			mux.ServeHTTP(w, r)
+			return
+		}
+		rec := &statusRecorder{header: http.Header{}, status: http.StatusNotFound}
+		mux.ServeHTTP(rec, r)
+		if allow := rec.header.Get("Allow"); allow != "" {
+			w.Header().Set("Allow", allow)
+		}
+		writeError(w, rec.status, fmt.Errorf("%s %s: %s", r.Method, r.URL.Path, http.StatusText(rec.status)))
+	})
+}
+
+// statusRecorder is a ResponseWriter that keeps the status and headers a
+// handler sets and drops its body.
+type statusRecorder struct {
+	header http.Header
+	status int
+}
+
+func (s *statusRecorder) Header() http.Header { return s.header }
+
+func (s *statusRecorder) Write(b []byte) (int, error) { return len(b), nil }
+
+func (s *statusRecorder) WriteHeader(status int) { s.status = status }
 
 func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
 	if s.sub == nil {

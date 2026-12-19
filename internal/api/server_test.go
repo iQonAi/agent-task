@@ -78,7 +78,32 @@ func TestMethodNotAllowed(t *testing.T) {
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusMethodNotAllowed {
-		t.Errorf("POST status = %d, want 405", rec.Code)
+		t.Fatalf("POST status = %d, want 405", rec.Code)
+	}
+	assertErrorBody(t, rec, "method_not_allowed")
+}
+
+func TestUnknownPathIsJSON404(t *testing.T) {
+	rec := get(t, newTestServer(t), "/v1/nope")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404", rec.Code)
+	}
+	assertErrorBody(t, rec, "not_found")
+}
+
+// assertErrorBody fails t unless rec holds a JSON ErrorBody with wantCode
+// and a message.
+func assertErrorBody(t *testing.T, rec *httptest.ResponseRecorder, wantCode string) {
+	t.Helper()
+	if ct := rec.Header().Get("Content-Type"); ct != "application/json" {
+		t.Errorf("Content-Type = %q, want application/json", ct)
+	}
+	var body ErrorBody
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode: %v (body %q)", err, rec.Body)
+	}
+	if body.Error.Code != wantCode || body.Error.Message == "" {
+		t.Fatalf("error = %+v, want code %q and a message", body.Error, wantCode)
 	}
 }
 
