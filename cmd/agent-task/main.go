@@ -978,6 +978,11 @@ func runCredsSet(o *output, args []string) error {
 	if _, err := readUnitText(*unitPath); err != nil {
 		return err
 	}
+	if info, err := os.Stat(*credentialsDir); err != nil {
+		return badInput("credentials-dir", "%v", err)
+	} else if !info.IsDir() {
+		return badInput("credentials-dir", "%s is not a directory", *credentialsDir)
+	}
 
 	var src io.Reader = os.Stdin
 	if *fromFile != "" {

@@ -595,6 +595,18 @@ func TestNamedFileErrorsWriteNothing(t *testing.T) {
 		}
 	})
 
+	secret := filepath.Join(t.TempDir(), "secret")
+	if err := os.WriteFile(secret, []byte("s3cret\n"), 0o600); err != nil {
+		t.Fatalf("write secret: %v", err)
+	}
+	for name, credDir := range map[string]string{"missing": missing, "a file": secret} {
+		t.Run("creds set credentials dir "+name, func(t *testing.T) {
+			code, _, stderr := runCLI("creds", "set", "--from-file", secret, "--credentials-dir", credDir,
+				"--unit-file", writeUnitFixture(t), "--socket", filepath.Join(t.TempDir(), "missing.sock"), "new-ref")
+			assertInputError(t, code, stderr, "credentials-dir")
+		})
+	}
+
 	t.Run("repos remove config", func(t *testing.T) {
 		code, _, stderr := runCLI("repos", "remove", "--yes", "--config", missing, "a")
 		assertInputError(t, code, stderr, "config")
