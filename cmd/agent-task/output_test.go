@@ -392,7 +392,7 @@ func TestRunResultJSONAndHuman(t *testing.T) {
 		want string
 	}{
 		{completed, `{"task_id":"t9","state":"Completed","commits":2,"exit_code":0,"branch":"b","worktree":"/w","pr_url":"https://github.com/o/r/pull/1","artifacts":[{"kind":"summary","path":"/p"}]}` + "\n"},
-		{failed, `{"task_id":"t9","state":"Failed","error":"boom","commits":0,"exit_code":1,"branch":"","worktree":"","artifacts":[]}` + "\n"},
+		{failed, `{"task_id":"t9","state":"Failed","failure_reason":"boom","commits":0,"exit_code":1,"branch":"","worktree":"","artifacts":[]}` + "\n"},
 	}
 	for _, tc := range cases {
 		var jsonOut bytes.Buffer

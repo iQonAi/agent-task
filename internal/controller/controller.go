@@ -110,7 +110,7 @@ type Artifact struct {
 // Outcome is the result of a run.
 type Outcome struct {
 	State     string     `json:"state"`
-	Error     string     `json:"error,omitempty"` // why a Failed task failed ("" when Completed)
+	Error     string     `json:"failure_reason,omitempty"` // why a Failed task failed ("" when Completed)
 	Commits   int        `json:"commits"`
 	ExitCode  int        `json:"exit_code"`
 	Branch    string     `json:"branch"`
