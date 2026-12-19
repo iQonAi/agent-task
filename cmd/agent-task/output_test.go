@@ -395,3 +395,65 @@ func TestSplitHuman(t *testing.T) {
 		})
 	}
 }
+
+// TestFlagOnlyCommandsRejectArgs covers every command that takes flags only:
+// a leftover positional argument is bad input (exit 2), and the command does
+// nothing, so run never starts a task.
+func TestFlagOnlyCommandsRejectArgs(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing.sock")
+	cases := map[string][]string{
+		"run":        {"run", "--task", "x", "--repo-url", "file:///nowhere", "stray"},
+		"submit":     {"submit", "--socket", missing, "--repo", "a", "--task", "x", "stray"},
+		"serve":      {"serve", "--config", "/nonexistent/config.yaml", "stray"},
+		"repos list": {"repos", "list", "--socket", missing, "stray"},
+		"repos add":  {"repos", "add", "--name", "a", "--owner", "o", "--repo", "r", "stray"},
+		"creds list": {"creds", "list", "stray"},
+		"ls":         {"ls", "--socket", missing, "stray"},
+	}
+	for name, args := range cases {
+		t.Run(name, func(t *testing.T) {
+			code, stdout, stderr := runCLI(args...)
+			if code != exitBadInput {
+				t.Fatalf("exit code = %d, want %d (stderr %q)", code, exitBadInput, stderr)
+			}
+			if stdout != "" || !strings.Contains(stderr, `unexpected argument \"stray\"`) {
+				t.Fatalf("stdout = %q, stderr = %q, want no output and an unexpected-argument error", stdout, stderr)
+			}
+		})
+	}
+}
+
+// TestNamedFileErrorsAreInput covers files the caller names on the command
+// line: one that cannot be read is bad input (exit 2) on that flag's field.
+func TestNamedFileErrorsAreInput(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing")
+	configPath := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(configPath, []byte("repos:\n  - {name: a, owner: o, repo: r, token_ref: gh-token-a}\n"), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	cases := []struct {
+		name      string
+		args      []string
+		wantField string
+	}{
+		{name: "run github token file", args: []string{"run", "--task", "x", "--repo-url", "file:///nowhere", "--github-token-file", missing}, wantField: "github-token-file"},
+		{name: "run model token file", args: []string{"run", "--task", "x", "--repo-url", "file:///nowhere", "--agent", "mock", "--model-token-file", missing}, wantField: "model-token-file"},
+		{name: "repos doctor unit file", args: []string{"repos", "doctor", "--config", configPath, "--unit-file", missing}, wantField: "unit-file"},
+		{name: "creds list config", args: []string{"creds", "list", "--config", missing}, wantField: "config"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			code, _, stderr := runCLI(tc.args...)
+			if code != exitBadInput {
+				t.Fatalf("exit code = %d, want %d (stderr %q)", code, exitBadInput, stderr)
+			}
+			var body api.ErrorBody
+			if err := json.Unmarshal([]byte(stderr), &body); err != nil {
+				t.Fatalf("stderr is not a JSON error body: %v (%q)", err, stderr)
+			}
+			if body.Error.Code != "bad_input" || body.Error.Field != tc.wantField {
+				t.Fatalf("error = %+v, want code bad_input on field %q", body.Error, tc.wantField)
+			}
+		})
+	}
+}

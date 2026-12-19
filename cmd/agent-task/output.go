@@ -72,6 +72,18 @@ func (o *output) parseFlags(fs *flag.FlagSet, args []string) error {
 	return nil
 }
 
+// parseFlagsOnly is parseFlags for a command that takes no positional
+// arguments: any argument left after the flags is an input error.
+func (o *output) parseFlagsOnly(fs *flag.FlagSet, args []string) error {
+	if err := o.parseFlags(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return badInput("", "unexpected argument %q (this command takes flags only)", fs.Arg(0))
+	}
+	return nil
+}
+
 // inputError is a problem with the command line the caller gave: a bad flag,
 // a missing argument, or a value that names nothing. field, when set, names
 // the flag or argument at fault.

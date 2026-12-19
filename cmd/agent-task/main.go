@@ -148,6 +148,27 @@ usage:
 `)
 }
 
+// loadConfig loads the config.yaml the caller named with --config. A file
+// that cannot be read or parsed is an input error on the config field.
+func loadConfig(path string) (*config.Config, error) {
+	cfg, err := config.Load(path)
+	if err != nil {
+		return nil, badInput("config", "%v", err)
+	}
+	return cfg, nil
+}
+
+// readUnitText reads the systemd unit the caller named with --unit-file,
+// plus its drop-ins. A unit that cannot be read is an input error on the
+// unit-file field.
+func readUnitText(path string) (string, error) {
+	text, err := unitfile.EffectiveText(path)
+	if err != nil {
+		return "", badInput("unit-file", "%v", err)
+	}
+	return text, nil
+}
+
 // githubRefRE matches a GitHub repo URL in https:// or git@ (SSH) form, for
 // `repos add --url`.
 var githubRefRE = regexp.MustCompile(`^(?:https://github\.com/|git@github\.com:)([^/]+)/([^/]+?)(\.git)?/?$`)
@@ -169,7 +190,7 @@ func runSubmit(o *output, args []string) error {
 	agentName := fs.String("agent", "claude", "agent adapter: claude|pi|mock")
 	taskText := fs.String("task", "", "free-form task text")
 	issueNum := fs.Int("issue", 0, "GitHub issue number")
-	if err := o.parseFlags(fs, args); err != nil {
+	if err := o.parseFlagsOnly(fs, args); err != nil {
 		return err
 	}
 	if *repoName == "" {
@@ -306,7 +327,7 @@ func runRun(o *output, args []string) error {
 	podman := fs.String("podman", "podman", "podman command, e.g. 'sudo -u agentbox /usr/local/sbin/agentbox-podman'")
 	dataDir := fs.String("data-dir", "", "mirror cache dir (default: config data_dir)")
 	workDir := fs.String("work-dir", "", "scratch dir for this run (default: a fresh temp dir)")
-	if err := o.parseFlags(fs, args); err != nil {
+	if err := o.parseFlagsOnly(fs, args); err != nil {
 		return err
 	}
 
@@ -323,7 +344,7 @@ func runRun(o *output, args []string) error {
 	rName, rURL, rBranch := *repoName, *repoURL, *defaultBranch
 	rOwner, rRepo, rTokenRef := "", "", ""
 	if *repoName != "" && *repoURL == "" {
-		cfg, err := config.Load(*configPath)
+		cfg, err := loadConfig(*configPath)
 		if err != nil {
 			return err
 		}
@@ -356,7 +377,7 @@ func runRun(o *output, args []string) error {
 	if *ghTokenFile != "" {
 		b, err := os.ReadFile(*ghTokenFile)
 		if err != nil {
-			return fmt.Errorf("read github token: %w", err)
+			return badInput("github-token-file", "read github token: %v", err)
 		}
 		ghToken = strings.TrimSpace(string(b))
 	}
@@ -373,7 +394,7 @@ func runRun(o *output, args []string) error {
 	if *tokenFile != "" {
 		b, err := os.ReadFile(*tokenFile)
 		if err != nil {
-			return fmt.Errorf("read model token: %w", err)
+			return badInput("model-token-file", "read model token: %v", err)
 		}
 		authValue = strings.TrimSpace(string(b))
 	} else if envVar, verr := ag.EnvVar(agent.AuthMethod(*authStr)); verr == nil {
@@ -516,14 +537,14 @@ func runServe(o *output, args []string) error {
 	// own FlagSet parsing the args after teh subcommand name
 	fs := newFlagSet("serve")
 	configPath := fs.String("config", defaultConfigPath, "path to config.yaml")
-	if err := o.parseFlags(fs, args); err != nil {
+	if err := o.parseFlagsOnly(fs, args); err != nil {
 		return err
 	}
 
 	// structured logs to stderr; systemd captures them into the journal
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
 
-	cfg, err := config.Load(*configPath)
+	cfg, err := loadConfig(*configPath)
 	if err != nil {
 		return err
 	}
@@ -565,7 +586,7 @@ func runRepos(o *output, args []string) error {
 func runReposList(o *output, args []string) error {
 	fs := newFlagSet("repos list")
 	socket := fs.String("socket", config.DefaultSocketPath, "daemon socket path")
-	if err := o.parseFlags(fs, args); err != nil {
+	if err := o.parseFlagsOnly(fs, args); err != nil {
 		return err
 	}
 
@@ -613,7 +634,7 @@ func runReposAdd(o *output, args []string) error {
 	defaultBranch := fs.String("default-branch", "main", "default branch")
 	tokenRef := fs.String("token-ref", "", "LoadCredential secret name (default: gh-token-<name>)")
 	dryRun := fs.Bool("dry-run", false, "validate and print the change without writing config.yaml")
-	if err := o.parseFlags(fs, args); err != nil {
+	if err := o.parseFlagsOnly(fs, args); err != nil {
 		return err
 	}
 
@@ -641,7 +662,7 @@ func runReposAdd(o *output, args []string) error {
 		ref = "gh-token-" + *name
 	}
 
-	cfg, err := config.Load(*configPath)
+	cfg, err := loadConfig(*configPath)
 	if err != nil {
 		return err
 	}
@@ -759,7 +780,7 @@ func runReposDoctor(o *output, args []string) error {
 		return badInput("name", "usage: agent-task repos doctor [name]")
 	}
 
-	cfg, err := config.Load(*configPath)
+	cfg, err := loadConfig(*configPath)
 	if err != nil {
 		return err
 	}
@@ -780,9 +801,9 @@ func runReposDoctor(o *output, args []string) error {
 		repos = []config.Repo{*found}
 	}
 
-	unitText, err := unitfile.EffectiveText(*unitPath)
+	unitText, err := readUnitText(*unitPath)
 	if err != nil {
-		return fmt.Errorf("read unit file %s: %w", *unitPath, err)
+		return err
 	}
 
 	ctx := context.Background()
@@ -1201,18 +1222,18 @@ func runCredsList(o *output, args []string) error {
 	configPath := fs.String("config", defaultConfigPath, "path to config.yaml")
 	credentialsDir := fs.String("credentials-dir", defaultCredentialsDir, "directory credential files are written to")
 	unitPath := fs.String("unit-file", defaultUnitPath, "systemd unit file to check LoadCredential lines in")
-	if err := o.parseFlags(fs, args); err != nil {
+	if err := o.parseFlagsOnly(fs, args); err != nil {
 		return err
 	}
 
-	cfg, err := config.Load(*configPath)
+	cfg, err := loadConfig(*configPath)
 	if err != nil {
 		return err
 	}
 
-	unitText, err := unitfile.EffectiveText(*unitPath)
+	unitText, err := readUnitText(*unitPath)
 	if err != nil {
-		return fmt.Errorf("read unit file %s: %w", *unitPath, err)
+		return err
 	}
 
 	list := []credsListEntry{}
@@ -1284,7 +1305,7 @@ func credStatus(credentialsDir, unitText, ref string) string {
 func runLs(o *output, args []string) error {
 	fs := newFlagSet("ls")
 	socket := fs.String("socket", config.DefaultSocketPath, "daemon socket path")
-	if err := o.parseFlags(fs, args); err != nil {
+	if err := o.parseFlagsOnly(fs, args); err != nil {
 		return err
 	}
 
