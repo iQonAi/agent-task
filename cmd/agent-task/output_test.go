@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
@@ -422,7 +423,7 @@ func TestClassifyTypedErrors(t *testing.T) {
 		wantExit int
 		wantCode string
 	}{
-		{name: "task not completed", err: &taskNotCompletedError{State: "Failed", ExitCode: 1}, wantExit: exitInternal, wantCode: "task_not_completed"},
+		{name: "task not completed", err: &exitError{exit: exitInternal, code: "task_not_completed", err: errors.New("task did not complete (state=Failed, exit=1)")}, wantExit: exitInternal, wantCode: "task_not_completed"},
 		{name: "doctor checks failed", err: errChecksFailed, wantExit: exitFailed, wantCode: "checks_failed"},
 	}
 	for _, tc := range cases {
@@ -453,7 +454,8 @@ func TestIndexRunFailure(t *testing.T) {
 	if err == nil {
 		t.Fatal("index into a data dir that is a file: want an error")
 	}
-	exit, detail := classify(&indexFailedError{TaskID: "t9", Err: err})
+	exit, detail := classify(&exitError{exit: exitInternal, code: "index_failed",
+		err: fmt.Errorf("task t9 ran but could not be recorded in the store; do not run it again: %w", err)})
 	if exit != exitInternal || detail.Code != "index_failed" || !strings.Contains(detail.Message, "do not run it again") {
 		t.Fatalf("classify = (%d, %+v), want (5, index_failed)", exit, detail)
 	}

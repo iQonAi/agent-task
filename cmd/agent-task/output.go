@@ -90,25 +90,32 @@ func badInput(field, format string, args ...any) error {
 	return &api.ValidationError{Field: field, Message: fmt.Sprintf(format, args...)}
 }
 
+// exitError is a command result that is not a success and has its own exit
+// code and error code, such as failed doctor checks or a task that did not
+// complete.
+type exitError struct {
+	exit int
+	code string
+	err  error
+}
+
+func (e *exitError) Error() string { return e.err.Error() }
+
+func (e *exitError) Unwrap() error { return e.err }
+
 // classify maps err to the process exit code and the error detail printed
-// for it. It is the only place that picks an exit code. Bad input and daemon
-// 3xx and 4xx answers exit 2; a daemon socket that cannot be reached exits
-// 3; failed doctor checks exit 1; a task that did not complete, a run that
-// could not be recorded, daemon 5xx answers and every other error exit 5.
-// Code 4 stays free for task-status results.
+// for it. It is the only place that picks an exit code. An exitError keeps
+// its own exit and error code. Bad input and daemon 3xx and 4xx answers exit
+// 2; a daemon socket that cannot be reached exits 3; daemon 5xx answers and
+// every other error exit 5.
 func classify(err error) (int, api.ErrorDetail) {
+	var exitErr *exitError
 	var in *api.ValidationError
 	var unreachable *client.UnreachableError
 	var daemonErr *client.Error
-	var notCompleted *taskNotCompletedError
-	var indexFailed *indexFailedError
 	switch {
-	case errors.Is(err, errChecksFailed):
-		return exitFailed, api.ErrorDetail{Code: "checks_failed", Message: err.Error()}
-	case errors.As(err, &indexFailed):
-		return exitInternal, api.ErrorDetail{Code: "index_failed", Message: err.Error()}
-	case errors.As(err, &notCompleted):
-		return exitInternal, api.ErrorDetail{Code: "task_not_completed", Message: err.Error()}
+	case errors.As(err, &exitErr):
+		return exitErr.exit, api.ErrorDetail{Code: exitErr.code, Message: err.Error()}
 	case errors.As(err, &in):
 		return exitBadInput, api.ErrorDetail{Code: "bad_input", Message: err.Error(), Field: in.Field}
 	case errors.As(err, &unreachable):

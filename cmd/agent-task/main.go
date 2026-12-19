@@ -423,11 +423,16 @@ func runRun(o *output, args []string) error {
 
 	repoRow := store.Repo{Name: rName, Owner: rOwner, Repo: rRepo, DefaultBranch: rBranch, TokenRef: rTokenRef}
 	if err := indexRun(dd, repoRow, req.TaskID, *agentName, out); err != nil {
-		return &indexFailedError{TaskID: req.TaskID, Err: err}
+		return &exitError{exit: exitInternal, code: "index_failed",
+			err: fmt.Errorf("task %s ran but could not be recorded in the store; do not run it again: %w", req.TaskID, err)}
 	}
 
 	if out.State != controller.StateCompleted {
-		return &taskNotCompletedError{State: out.State, ExitCode: out.ExitCode, Reason: out.Error}
+		msg := fmt.Sprintf("task did not complete (state=%s, exit=%d)", out.State, out.ExitCode)
+		if out.Error != "" {
+			msg += ": " + out.Error
+		}
+		return &exitError{exit: exitInternal, code: "task_not_completed", err: errors.New(msg)}
 	}
 	return nil
 }
@@ -472,35 +477,6 @@ func indexRun(dataDir string, repoRow store.Repo, taskID, agentName string, out 
 		return st.SetTaskPRURL(taskID, out.PRURL)
 	}
 	return nil
-}
-
-// indexFailedError is returned by run when the task ran, and its result was
-// printed, but the task could not be recorded in the store. Running the task
-// again would repeat its work and may open a second pull request.
-type indexFailedError struct {
-	TaskID string
-	Err    error
-}
-
-func (e *indexFailedError) Error() string {
-	return fmt.Sprintf("task %s ran but could not be recorded in the store; do not run it again: %v", e.TaskID, e.Err)
-}
-
-func (e *indexFailedError) Unwrap() error { return e.Err }
-
-// taskNotCompletedError is returned by run when the task ended in a state
-// other than Completed. Reason is why it failed, when known.
-type taskNotCompletedError struct {
-	State    string
-	ExitCode int
-	Reason   string
-}
-
-func (e *taskNotCompletedError) Error() string {
-	if e.Reason != "" {
-		return fmt.Sprintf("task did not complete (state=%s, exit=%d): %s", e.State, e.ExitCode, e.Reason)
-	}
-	return fmt.Sprintf("task did not complete (state=%s, exit=%d)", e.State, e.ExitCode)
 }
 
 // runServe parses the serve flags and runs the daemon until SIGINT/SIGTERM.
@@ -818,7 +794,7 @@ func runReposDoctor(o *output, args []string) error {
 
 // errChecksFailed is returned by repos doctor when any check failed. The
 // failed checks are in the command's output.
-var errChecksFailed = errors.New("repos doctor: one or more checks failed")
+var errChecksFailed = &exitError{exit: exitFailed, code: "checks_failed", err: errors.New("repos doctor: one or more checks failed")}
 
 // doctorResult is the output of the repos doctor command.
 type doctorResult struct {
