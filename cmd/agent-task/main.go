@@ -355,13 +355,6 @@ func runRun(o *output, args []string) error {
 		}
 		authValue = strings.TrimSpace(string(b))
 	}
-	if *workDir != "" {
-		if info, err := os.Stat(*workDir); err != nil {
-			return badInput("work-dir", "%v", err)
-		} else if !info.IsDir() {
-			return badInput("work-dir", "%s is not a directory", *workDir)
-		}
-	}
 
 	wd := *workDir
 	if wd == "" {
@@ -374,7 +367,7 @@ func runRun(o *output, args []string) error {
 	// dirs; M5 replaces this with a shared group (see the runbook).
 	for _, d := range []string{wd, filepath.Join(wd, "out")} {
 		if err := os.MkdirAll(d, 0o777); err != nil {
-			return err
+			return badInput("work-dir", "%v", err)
 		}
 		if err := os.Chmod(d, 0o777); err != nil {
 			return err
@@ -482,10 +475,8 @@ func indexRun(dataDir string, repoRow store.Repo, taskID, agentName string, out 
 	return nil
 }
 
-// indexFailed returns the error run gives when task taskID ran, and its
-// result was printed, but err kept it from being recorded in the store.
-// Running the task again would repeat its work and may open a second pull
-// request.
+// indexFailed returns run's error for a task that ran but was not recorded in
+// the store; running it again may open a second pull request.
 func indexFailed(taskID string, err error) error {
 	return &exitError{exit: exitInternal, code: "index_failed",
 		err: fmt.Errorf("task %s ran but could not be recorded in the store; do not run it again: %w", taskID, err)}

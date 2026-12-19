@@ -581,14 +581,15 @@ func TestRunBadAuthWritesNothing(t *testing.T) {
 	}
 }
 
-// TestRunBadWorkDirWritesNothing covers a run whose --work-dir is missing or
-// is a file: it exits 2 on field work-dir before it creates the data dir.
+// TestRunBadWorkDirWritesNothing covers a run whose --work-dir is a file or
+// sits under a file: it exits 2 on field work-dir before it creates the data
+// dir. A missing --work-dir is created and is not an input error.
 func TestRunBadWorkDirWritesNothing(t *testing.T) {
 	aFile := filepath.Join(t.TempDir(), "file")
 	if err := os.WriteFile(aFile, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for name, workDir := range map[string]string{"missing": filepath.Join(t.TempDir(), "missing"), "file": aFile} {
+	for name, workDir := range map[string]string{"file": aFile, "under a file": filepath.Join(aFile, "work")} {
 		t.Run(name, func(t *testing.T) {
 			dataDir := filepath.Join(t.TempDir(), "data")
 			code, _, stderr := runCLI("run", "--task", "x", "--repo-url", "file:///nowhere", "--agent", "mock",
@@ -599,6 +600,22 @@ func TestRunBadWorkDirWritesNothing(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("missing is created", func(t *testing.T) {
+		workDir := filepath.Join(t.TempDir(), "missing")
+		_, _, stderr := runCLI("run", "--task", "x", "--repo-url", "file:///nowhere", "--agent", "mock",
+			"--work-dir", workDir, "--data-dir", filepath.Join(t.TempDir(), "data"))
+		var body api.ErrorBody
+		if err := json.Unmarshal([]byte(stderr), &body); err != nil {
+			t.Fatalf("stderr is not a JSON error body: %v (%q)", err, stderr)
+		}
+		if body.Error.Field == "work-dir" {
+			t.Fatalf("error = %+v, want no work-dir error for a missing dir", body.Error)
+		}
+		if info, err := os.Stat(workDir); err != nil || !info.IsDir() {
+			t.Fatalf("work dir not created (stat err %v)", err)
+		}
+	})
 }
 
 // TestNamedFileErrorsWriteNothing covers commands that write: when a file
