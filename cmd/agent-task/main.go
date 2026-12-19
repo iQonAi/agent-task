@@ -694,6 +694,9 @@ func runReposRemove(o *output, args []string) error {
 	result := reposRemoveResult{Name: name, Config: *configPath}
 
 	if !*yes {
+		if info, err := os.Stdin.Stat(); err != nil || info.Mode()&os.ModeCharDevice == 0 {
+			return badInput("yes", "stdin is not a terminal, so the removal cannot be confirmed; pass --yes")
+		}
 		ok, err := confirm(o.stderr, fmt.Sprintf("remove repo %q from %s? [y/N] ", name, *configPath))
 		if err != nil {
 			return err

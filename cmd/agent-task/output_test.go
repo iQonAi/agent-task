@@ -607,6 +607,32 @@ func TestNamedFileErrorsWriteNothing(t *testing.T) {
 		})
 	}
 
+	t.Run("repos remove without --yes and no terminal", func(t *testing.T) {
+		config := filepath.Join(t.TempDir(), "config.yaml")
+		const configYAML = "repos:\n  - {name: a, owner: o, repo: r, token_ref: gh-token-a}\n"
+		if err := os.WriteFile(config, []byte(configYAML), 0o600); err != nil {
+			t.Fatalf("write config: %v", err)
+		}
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatalf("os.Pipe: %v", err)
+		}
+		w.WriteString("y\n")
+		w.Close()
+		stdin := os.Stdin
+		os.Stdin = r
+		defer func() { os.Stdin = stdin }()
+
+		code, stdout, stderr := runCLI("repos", "remove", "--config", config, "a")
+		assertInputError(t, code, stderr, "yes")
+		if stdout != "" {
+			t.Fatalf("stdout = %q, want nothing", stdout)
+		}
+		if got, _ := os.ReadFile(config); string(got) != configYAML {
+			t.Fatalf("config changed to %q", got)
+		}
+	})
+
 	t.Run("repos remove config", func(t *testing.T) {
 		code, _, stderr := runCLI("repos", "remove", "--yes", "--config", missing, "a")
 		assertInputError(t, code, stderr, "config")
