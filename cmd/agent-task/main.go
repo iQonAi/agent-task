@@ -441,7 +441,7 @@ func outcomeError(out controller.Outcome) error {
 	switch {
 	case out.State == controller.StateCancelled:
 		e.exit, e.code = exitStopped, "task_cancelled"
-	case out.State == controller.StateFailed && out.Error == "timeout":
+	case out.State == controller.StateFailed && out.Error == controller.ReasonTimeout:
 		e.exit, e.code = exitStopped, "task_timed_out"
 	}
 	return e

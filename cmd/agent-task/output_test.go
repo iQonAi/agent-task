@@ -467,7 +467,7 @@ func TestOutcomeError(t *testing.T) {
 		{name: "failed", out: controller.Outcome{State: controller.StateFailed, ExitCode: 1, Error: "agent exited 1"}, wantExit: exitFailed, wantCode: "task_failed"},
 		{name: "daemon shutdown", out: controller.Outcome{State: controller.StateFailed, Error: "interrupted by daemon shutdown"}, wantExit: exitFailed, wantCode: "task_failed"},
 		{name: "cancelled", out: controller.Outcome{State: controller.StateCancelled, Error: "cancelled"}, wantExit: exitStopped, wantCode: "task_cancelled"},
-		{name: "timed out", out: controller.Outcome{State: controller.StateFailed, Error: "timeout"}, wantExit: exitStopped, wantCode: "task_timed_out"},
+		{name: "timed out", out: controller.Outcome{State: controller.StateFailed, Error: controller.ReasonTimeout}, wantExit: exitStopped, wantCode: "task_timed_out"},
 		{name: "unknown state", out: controller.Outcome{State: "Weird"}, wantExit: exitFailed, wantCode: "task_failed"},
 	}
 	for _, tc := range cases {

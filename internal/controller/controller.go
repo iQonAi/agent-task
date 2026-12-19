@@ -29,6 +29,8 @@ const (
 	StateCancelled = "Cancelled"
 )
 
+const ReasonTimeout = "timeout"
+
 // Cancel causes: attached via context.WithCancelCause so recording can tell an
 // operator cancel (-> Cancelled) from a daemon shutdown (-> Failed, matching
 // the recovery wording). Defined here — not in pool — because pool already
@@ -47,7 +49,7 @@ func ContextOutcome(ctx context.Context) (state, reason string, ok bool) {
 	case ctx.Err() == nil:
 		return "", "", false
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		return StateFailed, "timeout", true
+		return StateFailed, ReasonTimeout, true
 	case errors.Is(context.Cause(ctx), ErrShutdown):
 		return StateFailed, "interrupted by daemon shutdown", true
 	default:
