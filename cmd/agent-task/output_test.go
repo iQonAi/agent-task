@@ -564,6 +564,23 @@ func TestNamedFileErrorsAreInput(t *testing.T) {
 	}
 }
 
+// TestRunBadAuthWritesNothing covers a run with an --auth value the agent
+// does not support: it exits 2 on field auth before it creates the work or
+// data dir.
+func TestRunBadAuthWritesNothing(t *testing.T) {
+	root := t.TempDir()
+	workDir := filepath.Join(root, "work")
+	dataDir := filepath.Join(root, "data")
+	code, _, stderr := runCLI("run", "--task", "x", "--repo-url", "file:///nowhere", "--agent", "claude",
+		"--auth", "bogus", "--work-dir", workDir, "--data-dir", dataDir)
+	assertInputError(t, code, stderr, "auth")
+	for _, d := range []string{workDir, dataDir} {
+		if _, err := os.Stat(d); !os.IsNotExist(err) {
+			t.Fatalf("%s exists after a bad --auth (stat err %v)", d, err)
+		}
+	}
+}
+
 // TestNamedFileErrorsWriteNothing covers commands that write: when a file
 // the caller named cannot be read, the command exits 2 on that field and
 // writes nothing.

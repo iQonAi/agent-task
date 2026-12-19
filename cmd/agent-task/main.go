@@ -345,18 +345,18 @@ func runRun(o *output, args []string) error {
 	if err != nil {
 		return badInput("agent", "%v", err)
 	}
+	envVar, err := ag.EnvVar(agent.AuthMethod(*authStr))
+	if err != nil {
+		return badInput("auth", "%v", err)
+	}
 
-	var authValue string
+	authValue := os.Getenv(envVar)
 	if *tokenFile != "" {
 		b, err := os.ReadFile(*tokenFile)
 		if err != nil {
 			return badInput("model-token-file", "read model token: %v", err)
 		}
 		authValue = strings.TrimSpace(string(b))
-	} else if envVar, verr := ag.EnvVar(agent.AuthMethod(*authStr)); verr == nil {
-		// No token file: inherit from the agent's env var (e.g. the operator
-		// exported CLAUDE_CODE_OAUTH_TOKEN), as the flag help promises.
-		authValue = os.Getenv(envVar)
 	}
 
 	wd := *workDir
