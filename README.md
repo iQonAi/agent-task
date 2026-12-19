@@ -184,7 +184,7 @@ stderr (`field` is optional); with `--human` it prints one
 | `4` | `run`: the task was cancelled or timed out | `task_cancelled`, `task_timed_out` |
 | `5` | internal error, including a daemon 5xx answer. `unavailable`: the queue is full or the daemon is stopping; retry later. `index_failed`: the task ran but was not recorded; do not run it again. `internal`: a bug or a host problem | `unavailable`, `index_failed`, `internal` |
 
-`run` prints its result JSON on stdout for exits 0, 1, and 4.
+`run` prints its result JSON on stdout for exits 0, 1 and 4, and for exit 5 with `index_failed`.
 
 `creds set` exits 0 when it writes the credential but skips the daemon
 restart (tasks are running, or the check was inconclusive). Its JSON then has
