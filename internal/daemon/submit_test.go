@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"testing"
@@ -221,4 +222,84 @@ func TestCancelQueuedRecordsCancelled(t *testing.T) {
 	if !found {
 		t.Errorf("no Created->Cancelled event for %s: %+v", queuedID, events)
 	}
+}
+
+// TestSubmitErrorTypes drives the real submitter and checks the error types
+// the API maps to exit codes: bad input is *api.ValidationError naming the
+// field at fault, and a full or stopping pool is *api.UnavailableError.
+func TestSubmitErrorTypes(t *testing.T) {
+	t.Setenv("CREDENTIALS_DIRECTORY", "")
+
+	st, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer st.Close()
+
+	started := make(chan string, 1)
+	release := make(chan struct{})
+	defer close(release)
+	busy := pool.New(context.Background(), func(_ context.Context, req controller.Request) (controller.Outcome, error) {
+		started <- req.TaskID
+		<-release
+		return controller.Outcome{}, nil
+	}, 1, 1)
+
+	cfg := &config.Config{
+		DataDir: t.TempDir(),
+		Limits:  config.Limits{MaxConcurrent: 1, TaskTimeout: "30m"},
+		Repos:   []config.Repo{{Name: "agent-task", Owner: "iQonAi", Repo: "agent-task", DefaultBranch: "main", TokenRef: "gh"}},
+		Agents:  map[string]config.AgentConfig{"mock": {Auth: "api_key", TokenRef: "model"}},
+	}
+	s := &submitter{cfg: cfg, store: st, pool: busy}
+
+	invalid := []struct {
+		name  string
+		req   api.SubmitRequest
+		field string
+	}{
+		{"unknown repo", api.SubmitRequest{Repo: "nope", Agent: "mock", Task: "x"}, "repo"},
+		{"unknown agent", api.SubmitRequest{Repo: "agent-task", Agent: "ghost", Task: "x"}, "agent"},
+		{"agent not configured", api.SubmitRequest{Repo: "agent-task", Agent: "claude", Task: "x"}, "agent"},
+		{"task and issue", api.SubmitRequest{Repo: "agent-task", Agent: "mock", Task: "x", Issue: 1}, "task"},
+		{"neither task nor issue", api.SubmitRequest{Repo: "agent-task", Agent: "mock"}, "task"},
+	}
+	for _, tc := range invalid {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := s.Submit(tc.req)
+			var ve *api.ValidationError
+			if !errors.As(err, &ve) || ve.Field != tc.field {
+				t.Fatalf("err = %#v, want *api.ValidationError with field %q", err, tc.field)
+			}
+		})
+	}
+
+	t.Run("queue full", func(t *testing.T) {
+		if _, err := s.Submit(api.SubmitRequest{Repo: "agent-task", Agent: "mock", Task: "hold the worker"}); err != nil {
+			t.Fatalf("submit 1: %v", err)
+		}
+		<-started
+		if _, err := s.Submit(api.SubmitRequest{Repo: "agent-task", Agent: "mock", Task: "fill the queue"}); err != nil {
+			t.Fatalf("submit 2: %v", err)
+		}
+		_, err := s.Submit(api.SubmitRequest{Repo: "agent-task", Agent: "mock", Task: "no room"})
+		var ue *api.UnavailableError
+		if !errors.As(err, &ue) || !errors.Is(err, pool.ErrQueueFull) {
+			t.Fatalf("err = %v, want *api.UnavailableError wrapping pool.ErrQueueFull", err)
+		}
+	})
+
+	t.Run("shutting down", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		stopped := pool.New(ctx, func(context.Context, controller.Request) (controller.Outcome, error) {
+			return controller.Outcome{}, nil
+		}, 1, 0)
+		stopped.Wait()
+		_, err := (&submitter{cfg: cfg, store: st, pool: stopped}).Submit(api.SubmitRequest{Repo: "agent-task", Agent: "mock", Task: "x"})
+		var ue *api.UnavailableError
+		if !errors.As(err, &ue) || !errors.Is(err, pool.ErrShuttingDown) {
+			t.Fatalf("err = %v, want *api.UnavailableError wrapping pool.ErrShuttingDown", err)
+		}
+	})
 }
