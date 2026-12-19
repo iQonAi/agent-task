@@ -423,7 +423,8 @@ func TestClassifyTypedErrors(t *testing.T) {
 		wantCode string
 	}{
 		{name: "task not completed", err: &taskNotCompletedError{State: "Failed", ExitCode: 1}, wantExit: exitInternal, wantCode: "task_not_completed"},
-		{name: "doctor checks failed", err: errChecksFailed, wantExit: exitFailed, wantCode: "checks_failed"},	}
+		{name: "doctor checks failed", err: errChecksFailed, wantExit: exitFailed, wantCode: "checks_failed"},
+	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			exit, detail := classify(tc.err)
