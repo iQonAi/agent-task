@@ -457,3 +457,59 @@ func TestNamedFileErrorsAreInput(t *testing.T) {
 		})
 	}
 }
+
+// TestNamedFileErrorsWriteNothing covers commands that write: when a file
+// the caller named cannot be read, the command exits 2 on that field and
+// writes nothing.
+func TestNamedFileErrorsWriteNothing(t *testing.T) {
+	stubSystemctl(t)
+	missing := filepath.Join(t.TempDir(), "missing")
+
+	t.Run("creds set unit file", func(t *testing.T) {
+		credDir := t.TempDir()
+		secret := filepath.Join(t.TempDir(), "secret")
+		if err := os.WriteFile(secret, []byte("s3cret\n"), 0o600); err != nil {
+			t.Fatalf("write secret: %v", err)
+		}
+		code, _, stderr := runCLI("creds", "set", "--from-file", secret, "--credentials-dir", credDir,
+			"--unit-file", missing, "--socket", filepath.Join(t.TempDir(), "missing.sock"), "new-ref")
+		assertInputError(t, code, stderr, "unit-file")
+		if _, err := os.Stat(filepath.Join(credDir, "new-ref")); !os.IsNotExist(err) {
+			t.Fatalf("credential file exists after a bad --unit-file (stat err %v)", err)
+		}
+	})
+
+	t.Run("creds set from-file is a directory", func(t *testing.T) {
+		credDir := t.TempDir()
+		code, _, stderr := runCLI("creds", "set", "--from-file", t.TempDir(), "--credentials-dir", credDir,
+			"--unit-file", writeUnitFixture(t), "--socket", filepath.Join(t.TempDir(), "missing.sock"), "new-ref")
+		assertInputError(t, code, stderr, "from-file")
+		if _, err := os.Stat(filepath.Join(credDir, "new-ref")); !os.IsNotExist(err) {
+			t.Fatalf("credential file exists after a bad --from-file (stat err %v)", err)
+		}
+	})
+
+	t.Run("repos remove config", func(t *testing.T) {
+		code, _, stderr := runCLI("repos", "remove", "--yes", "--config", missing, "a")
+		assertInputError(t, code, stderr, "config")
+		if _, err := os.Stat(missing + ".bak"); !os.IsNotExist(err) {
+			t.Fatalf("backup file exists after a bad --config (stat err %v)", err)
+		}
+	})
+}
+
+// assertInputError fails t unless the CLI exited 2 with a bad_input JSON
+// error on wantField.
+func assertInputError(t *testing.T, code int, stderr, wantField string) {
+	t.Helper()
+	if code != exitBadInput {
+		t.Fatalf("exit code = %d, want %d (stderr %q)", code, exitBadInput, stderr)
+	}
+	var body api.ErrorBody
+	if err := json.Unmarshal([]byte(stderr), &body); err != nil {
+		t.Fatalf("stderr is not a JSON error body: %v (%q)", err, stderr)
+	}
+	if body.Error.Code != "bad_input" || body.Error.Field != wantField {
+		t.Fatalf("error = %+v, want code bad_input on field %q", body.Error, wantField)
+	}
+}

@@ -716,6 +716,9 @@ func runReposRemove(o *output, args []string) error {
 		return badInput("name", "usage: agent-task repos remove <name>")
 	}
 	name := fs.Arg(0)
+	if _, err := loadConfig(*configPath); err != nil {
+		return err
+	}
 	result := reposRemoveResult{Name: name, Config: *configPath}
 
 	if !*yes {
@@ -1000,6 +1003,9 @@ func runCredsSet(o *output, args []string) error {
 	if err := creds.ValidateRef(ref); err != nil {
 		return badInput("ref", "%v", err)
 	}
+	if _, err := readUnitText(*unitPath); err != nil {
+		return err
+	}
 
 	var src io.Reader = os.Stdin
 	if *fromFile != "" {
@@ -1011,6 +1017,9 @@ func runCredsSet(o *output, args []string) error {
 		src = f
 	}
 	data, err := io.ReadAll(src)
+	if err != nil && *fromFile != "" {
+		return badInput("from-file", "read --from-file: %v", err)
+	}
 	if err != nil {
 		return fmt.Errorf("read secret: %w", err)
 	}
