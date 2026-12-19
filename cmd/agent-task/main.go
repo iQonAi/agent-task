@@ -118,7 +118,7 @@ func usage(w io.Writer) {
 
 Output is JSON by default; add --human anywhere (before any --) for readable
 text. --human is reserved: no command uses it for anything else.
-Exit codes: 0 worked, 2 bad input, 3 daemon not reachable, 5 internal error.
+Exit codes: 0 worked, 1 a check failed, 2 bad input, 3 daemon not reachable, 5 internal error.
 
 usage:
 	agent-task serve [--config PATH]	start the daemon (Unix socket)
