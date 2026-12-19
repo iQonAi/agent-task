@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 
@@ -21,6 +22,25 @@ type SubmitRequest struct {
 	Task  string `json:"task,omitempty"`
 	Issue int    `json:"issue,omitempty"`
 }
+
+// ValidationError is an error caused by the request itself. The server
+// answers it with 400 and code bad_input; Field names the field at fault.
+type ValidationError struct {
+	Field   string
+	Message string
+}
+
+func (e *ValidationError) Error() string { return e.Message }
+
+// UnavailableError is a Submit error caused by the daemon being unable to
+// take work right now, such as a full queue. The server answers it with 503.
+type UnavailableError struct {
+	Err error
+}
+
+func (e *UnavailableError) Error() string { return e.Err.Error() }
+
+func (e *UnavailableError) Unwrap() error { return e.Err }
 
 // Submitter enqueues and cancels tasks. Implemented by the daemon; nil for the
 // read-only server (M0/M1 tests).
@@ -49,8 +69,40 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/tasks/{id}", s.handleTaskStatus)
 	mux.HandleFunc("POST /v1/tasks", s.handleSubmit)
 	mux.HandleFunc("POST /v1/tasks/{id}/cancel", s.handleCancel)
-	return mux
+	return jsonRouteErrors(mux)
 }
+
+// jsonRouteErrors wraps mux so the answers it makes on its own, 404 for an
+// unknown path and 405 for a wrong method, come back as an ErrorBody (codes
+// not_found and method_not_allowed) instead of plain text. Matched routes
+// pass through unchanged.
+func jsonRouteErrors(mux *http.ServeMux) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, pattern := mux.Handler(r); pattern != "" {
+			mux.ServeHTTP(w, r)
+			return
+		}
+		rec := &statusRecorder{header: http.Header{}, status: http.StatusNotFound}
+		mux.ServeHTTP(rec, r)
+		if allow := rec.header.Get("Allow"); allow != "" {
+			w.Header().Set("Allow", allow)
+		}
+		writeError(w, rec.status, fmt.Errorf("%s %s: %s", r.Method, r.URL.Path, http.StatusText(rec.status)))
+	})
+}
+
+// statusRecorder is a ResponseWriter that keeps the status and headers a
+// handler sets and drops its body.
+type statusRecorder struct {
+	header http.Header
+	status int
+}
+
+func (s *statusRecorder) Header() http.Header { return s.header }
+
+func (s *statusRecorder) Write(b []byte) (int, error) { return len(b), nil }
+
+func (s *statusRecorder) WriteHeader(status int) { s.status = status }
 
 func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
 	if s.sub == nil {
@@ -64,10 +116,25 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	id, err := s.sub.Submit(sr)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err)
+		writeError(w, submitStatus(err), err)
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]string{"task_id": id})
+}
+
+// submitStatus returns the HTTP status for a Submit error: 400 for a
+// ValidationError, 503 for an UnavailableError, and 500 for anything else.
+func submitStatus(err error) int {
+	var invalid *ValidationError
+	var unavailable *UnavailableError
+	switch {
+	case errors.As(err, &invalid):
+		return http.StatusBadRequest
+	case errors.As(err, &unavailable):
+		return http.StatusServiceUnavailable
+	default:
+		return http.StatusInternalServerError
+	}
 }
 
 func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
@@ -152,7 +219,44 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	}
 }
 
-func writeError(w http.ResponseWriter, code int, err error) {
+// ErrorBody is the JSON body the daemon sends with every error status.
+type ErrorBody struct {
+	Error ErrorDetail `json:"error"`
+}
+
+// ErrorDetail says what went wrong. Code is a stable name a program can
+// match on, Message is for people, and Field, when set, names the request
+// field at fault.
+type ErrorDetail struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+	Field   string `json:"field,omitempty"`
+}
+
+// CodeForStatus returns the error code the daemon uses for an HTTP status.
+func CodeForStatus(status int) string {
+	switch {
+	case status == http.StatusNotFound:
+		return "not_found"
+	case status == http.StatusMethodNotAllowed:
+		return "method_not_allowed"
+	case status == http.StatusServiceUnavailable:
+		return "unavailable"
+	case status >= 500:
+		return "internal"
+	default:
+		return "bad_input"
+	}
+}
+
+// writeError logs err and sends it as an ErrorBody with the given status.
+// A ValidationError also fills in the body's field.
+func writeError(w http.ResponseWriter, status int, err error) {
 	slog.Error("request failed", "error", err)
-	writeJSON(w, code, map[string]string{"error": err.Error()})
+	detail := ErrorDetail{Code: CodeForStatus(status), Message: err.Error()}
+	var invalid *ValidationError
+	if errors.As(err, &invalid) {
+		detail.Field = invalid.Field
+	}
+	writeJSON(w, status, ErrorBody{Error: detail})
 }

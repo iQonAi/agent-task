@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -28,10 +29,10 @@ type submitter struct {
 
 func (s *submitter) Submit(sr api.SubmitRequest) (string, error) {
 	if sr.Task == "" && sr.Issue == 0 {
-		return "", fmt.Errorf("one of task or issue is required")
+		return "", &api.ValidationError{Field: "task", Message: "one of task or issue is required"}
 	}
 	if sr.Task != "" && sr.Issue != 0 {
-		return "", fmt.Errorf("task and issue are mutually exclusive")
+		return "", &api.ValidationError{Field: "task", Message: "task and issue are mutually exclusive"}
 	}
 
 	var rc *config.Repo
@@ -42,16 +43,16 @@ func (s *submitter) Submit(sr api.SubmitRequest) (string, error) {
 		}
 	}
 	if rc == nil {
-		return "", fmt.Errorf("unknown repo %q", sr.Repo)
+		return "", &api.ValidationError{Field: "repo", Message: fmt.Sprintf("unknown repo %q", sr.Repo)}
 	}
 
 	ag, err := agent.Lookup(sr.Agent)
 	if err != nil {
-		return "", err
+		return "", &api.ValidationError{Field: "agent", Message: err.Error()}
 	}
 	ac, ok := s.cfg.Agents[sr.Agent]
 	if !ok {
-		return "", fmt.Errorf("agent %q not configured", sr.Agent)
+		return "", &api.ValidationError{Field: "agent", Message: fmt.Sprintf("agent %q not configured", sr.Agent)}
 	}
 
 	// Resolve secrets from LoadCredential (host-only). Absent = empty (anon clone
@@ -130,6 +131,9 @@ func (s *submitter) Submit(sr api.SubmitRequest) (string, error) {
 	if err := s.pool.Submit(req); err != nil {
 		_ = s.store.UpdateTaskState(taskID, store.StateFailed)
 		_ = s.store.InsertEvent(taskID, store.EventState, "->Failed: "+err.Error())
+		if errors.Is(err, pool.ErrQueueFull) || errors.Is(err, pool.ErrShuttingDown) {
+			return "", &api.UnavailableError{Err: err}
+		}
 		return "", err
 	}
 	return taskID, nil

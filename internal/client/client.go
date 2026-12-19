@@ -4,11 +4,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"net"
 	"net/http"
+	"net/url"
 	"time"
 
+	"github.com/iQonAi/agent-task/internal/api"
 	"github.com/iQonAi/agent-task/internal/store"
 )
 
@@ -25,6 +30,9 @@ func New(socketPath string) *Client {
 		socket: socketPath,
 		http: &http.Client{
 			Timeout: requestTimeout,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
 			Transport: &http.Transport{
 				// ignore what ever the host URL names and always dial the socket
 				DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -67,43 +75,83 @@ func (c *Client) Submit(repo, agent, task string, issue int) (string, error) {
 
 // Cancel asks the daemon to cancel a running task.
 func (c *Client) Cancel(taskID string) error {
-	return c.post("/v1/tasks/"+taskID+"/cancel", nil, nil)
+	return c.post("/v1/tasks/"+url.PathEscape(taskID)+"/cancel", nil, nil)
+}
+
+// TaskStatus is a task and its audit events, as the daemon reports them.
+type TaskStatus struct {
+	Task   store.Task    `json:"task"`
+	Events []store.Event `json:"events"`
 }
 
 // Status returns a task and its audit events.
-func (c *Client) Status(taskID string) (task store.Task, events []store.Event, err error) {
-	var out struct {
-		Task   store.Task    `json:"task"`
-		Events []store.Event `json:"events"`
-	}
-	err = c.get("/v1/tasks/"+taskID, &out)
-	return out.Task, out.Events, err
+func (c *Client) Status(taskID string) (TaskStatus, error) {
+	var out TaskStatus
+	err := c.get("/v1/tasks/"+url.PathEscape(taskID), &out)
+	return out, err
 }
 
-// post sends a JSON body and optionally decodes a JSON response. A 2xx status is
-// success; anything else is an error carrying the daemon's message.
+// Error is an error answer (a non-2xx status) from the daemon, decoded from
+// its JSON error body.
+type Error struct {
+	Status int
+	api.ErrorDetail
+}
+
+func (e *Error) Error() string {
+	return fmt.Sprintf("daemon returned %d (%s): %s", e.Status, e.Code, e.Message)
+}
+
+// UnreachableError means the client could not connect to the daemon socket.
+type UnreachableError struct {
+	Socket string
+	Err    error
+}
+
+func (e *UnreachableError) Error() string {
+	if errors.Is(e.Err, fs.ErrPermission) {
+		return fmt.Sprintf("connect to daemon at %s: permission denied on the socket; check that your user is in the socket's group: %v", e.Socket, e.Err)
+	}
+	return fmt.Sprintf("connect to daemon at %s (is agent-taskd running?): %v", e.Socket, e.Err)
+}
+
+func (e *UnreachableError) Unwrap() error { return e.Err }
+
+func (c *Client) get(path string, out any) error {
+	return c.do(http.MethodGet, path, nil, out)
+}
+
 func (c *Client) post(path string, body, out any) error {
+	return c.do(http.MethodPost, path, body, out)
+}
+
+// do sends one request and decodes a 2xx JSON answer into out (when out is
+// not nil). A failed connect returns *UnreachableError; a non-2xx answer
+// returns *Error.
+func (c *Client) do(method, path string, body, out any) error {
 	var buf bytes.Buffer
 	if body != nil {
 		if err := json.NewEncoder(&buf).Encode(body); err != nil {
 			return fmt.Errorf("encode request: %w", err)
 		}
 	}
-	resp, err := c.http.Post("http://unix"+path, "application/json", &buf)
+	req, err := http.NewRequest(method, "http://unix"+path, &buf)
 	if err != nil {
-		return fmt.Errorf("connect to daemon at %s (is agent-taskd running?): %w", c.socket, err)
+		return fmt.Errorf("build %s %s request: %w", method, path, err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		var opErr *net.OpError
+		if errors.As(err, &opErr) && opErr.Op == "dial" {
+			return &UnreachableError{Socket: c.socket, Err: err}
+		}
+		return fmt.Errorf("%s %s: %w", method, path, err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		var e struct {
-			Error string `json:"error"`
-		}
-		_ = json.NewDecoder(resp.Body).Decode(&e)
-		if e.Error != "" {
-			return fmt.Errorf("POST %s: %s", path, e.Error)
-		}
-		return fmt.Errorf("POST %s: daemon returned %s", path, resp.Status)
+		return decodeError(resp)
 	}
 	if out != nil {
 		if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
@@ -113,20 +161,21 @@ func (c *Client) post(path string, body, out any) error {
 	return nil
 }
 
-func (c *Client) get(path string, out any) error {
-	resp, err := c.http.Get("http://unix" + path)
+// decodeError turns a non-2xx answer into *Error. A body that is not an
+// api.ErrorBody gives the code for the status and the status text as the
+// message.
+func decodeError(resp *http.Response) *Error {
+	e := &Error{Status: resp.StatusCode, ErrorDetail: api.ErrorDetail{Code: api.CodeForStatus(resp.StatusCode)}}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	if err != nil {
-		return fmt.Errorf("connect to daemon at %s (is agent-taskd running?): %w", c.socket, err)
+		e.Message = fmt.Sprintf("%s (read error body: %v)", resp.Status, err)
+		return e
 	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("GET %s: daemon returned %s", path, resp.Status)
+	var body api.ErrorBody
+	if json.Unmarshal(raw, &body) == nil && body.Error.Code != "" {
+		e.ErrorDetail = body.Error
+		return e
 	}
-
-	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
-		return fmt.Errorf("decode %s response: %w", path, err)
-	}
-
-	return nil
+	e.Message = resp.Status
+	return e
 }

@@ -151,7 +151,7 @@ agent-task repos
 
 # queue a task against a GitHub issue
 agent-task submit --repo agent-task --agent claude --issue 40
-# -> prints a task id
+# -> prints {"task_id":"..."}
 
 # or queue free-form work instead of an issue
 agent-task submit --repo agent-task --agent claude --task "Add a --verbose flag to ls"
@@ -165,6 +165,31 @@ agent-task status <task-id>
 # cancel a running task
 agent-task cancel <task-id>
 ```
+
+Every command prints JSON on stdout by default, so a script or agent can
+parse it; add `--human` anywhere on the command line (before any `--`) for
+readable text. Only the exact spelling `--human` counts; `-human` or
+`--human=true` reach the command and fail as an unknown flag (exit 2). The
+flag is reserved: no command uses the name for anything else. A failed
+command prints `{"error":{"code":"...","message":"...","field":"..."}}` on
+stderr (`field` is optional); with `--human` it prints one
+`agent-task: ...` line instead. The exit code says what happened:
+
+| Exit | Meaning | Error codes |
+| ---- | ------- | ----------- |
+| `0` | worked | |
+| `1` | `run`: the task failed; `repos doctor`: a check failed (stdout lists which) | `task_failed`, `checks_failed` |
+| `2` | bad input: a bad flag or argument, or the daemon rejected the request (3xx or 4xx) | `bad_input`, `not_found`, `method_not_allowed` |
+| `3` | the daemon socket could not be reached, or the user has no permission on it | `daemon_unreachable` |
+| `4` | `run`: the task was cancelled or timed out | `task_cancelled`, `task_timed_out` |
+| `5` | internal error, including a daemon 5xx answer. `unavailable`: the queue is full or the daemon is stopping; retry later. `index_failed`: the task ran but was not recorded; do not run it again. `internal`: a bug or a host problem | `unavailable`, `index_failed`, `internal` |
+
+`run` prints its result JSON on stdout for exits 0, 1 and 4, and for exit 5 with `index_failed`.
+
+`creds set` exits 0 when it writes the credential but skips the daemon
+restart (tasks are running, or the check was inconclusive). Its JSON then has
+`"restart":{"status":"skipped","reason":"..."}`; rerun with `--force` or
+restart the daemon by hand.
 
 The client commands (`repos`, `ls`, `submit`, `status`, `cancel`) accept
 `--socket PATH` to point at a non-default socket (default:

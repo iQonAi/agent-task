@@ -29,6 +29,8 @@ const (
 	StateCancelled = "Cancelled"
 )
 
+const ReasonTimeout = "timeout"
+
 // Cancel causes: attached via context.WithCancelCause so recording can tell an
 // operator cancel (-> Cancelled) from a daemon shutdown (-> Failed, matching
 // the recovery wording). Defined here — not in pool — because pool already
@@ -47,7 +49,7 @@ func ContextOutcome(ctx context.Context) (state, reason string, ok bool) {
 	case ctx.Err() == nil:
 		return "", "", false
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		return StateFailed, "timeout", true
+		return StateFailed, ReasonTimeout, true
 	case errors.Is(context.Cause(ctx), ErrShutdown):
 		return StateFailed, "interrupted by daemon shutdown", true
 	default:
@@ -103,21 +105,20 @@ type Request struct {
 
 // Artifact is a file a run produced, ready to be indexed by the caller.
 type Artifact struct {
-	Kind string
-	Path string
+	Kind string `json:"kind"`
+	Path string `json:"path"`
 }
 
 // Outcome is the result of a run.
 type Outcome struct {
-	State     string
-	Error     string // why a Failed task failed ("" when Completed)
-	Commits   int
-	ExitCode  int
-	Branch    string
-	Worktree  string
-	OutDir    string
-	PRURL     string // set when a PR was opened (M4)
-	Artifacts []Artifact
+	State     string     `json:"state"`
+	Error     string     `json:"failure_reason,omitempty"` // why a Failed task failed ("" when Completed)
+	Commits   int        `json:"commits"`
+	ExitCode  int        `json:"exit_code"`
+	Branch    string     `json:"branch"`
+	Worktree  string     `json:"worktree"`
+	PRURL     string     `json:"pr_url,omitempty"` // set when a PR was opened (M4)
+	Artifacts []Artifact `json:"artifacts"`
 }
 
 // artifactKinds maps a produced filename to its artifact kind, in a fixed order
@@ -280,7 +281,7 @@ func Run(ctx context.Context, deps Deps, req Request) (out Outcome, err error) {
 		if state, reason, ok := ContextOutcome(runCtx); ok {
 			return Outcome{
 				State: state, Error: reason,
-				Branch: branch, Worktree: wt.Path, OutDir: outDir,
+				Branch: branch, Worktree: wt.Path,
 				Artifacts: collectArtifacts(outDir),
 			}, nil
 		}
@@ -295,7 +296,6 @@ func Run(ctx context.Context, deps Deps, req Request) (out Outcome, err error) {
 		ExitCode: res.ExitCode,
 		Branch:   branch,
 		Worktree: wt.Path,
-		OutDir:   outDir,
 	}
 	out.Artifacts = collectArtifacts(outDir)
 
