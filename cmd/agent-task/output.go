@@ -101,8 +101,6 @@ type exitError struct {
 
 func (e *exitError) Error() string { return e.err.Error() }
 
-func (e *exitError) Unwrap() error { return e.err }
-
 // classify maps err to the process exit code and the error detail printed
 // for it. It is the only place that picks an exit code. An exitError keeps
 // its own exit and error code. Bad input and daemon 3xx and 4xx answers exit

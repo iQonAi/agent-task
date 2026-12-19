@@ -115,7 +115,6 @@ type Outcome struct {
 	ExitCode  int        `json:"exit_code"`
 	Branch    string     `json:"branch"`
 	Worktree  string     `json:"worktree"`
-	OutDir    string     `json:"-"`
 	PRURL     string     `json:"pr_url,omitempty"` // set when a PR was opened (M4)
 	Artifacts []Artifact `json:"artifacts"`
 }
@@ -280,7 +279,7 @@ func Run(ctx context.Context, deps Deps, req Request) (out Outcome, err error) {
 		if state, reason, ok := ContextOutcome(runCtx); ok {
 			return Outcome{
 				State: state, Error: reason,
-				Branch: branch, Worktree: wt.Path, OutDir: outDir,
+				Branch: branch, Worktree: wt.Path,
 				Artifacts: collectArtifacts(outDir),
 			}, nil
 		}
@@ -295,7 +294,6 @@ func Run(ctx context.Context, deps Deps, req Request) (out Outcome, err error) {
 		ExitCode: res.ExitCode,
 		Branch:   branch,
 		Worktree: wt.Path,
-		OutDir:   outDir,
 	}
 	out.Artifacts = collectArtifacts(outDir)
 

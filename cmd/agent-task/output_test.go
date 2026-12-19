@@ -383,10 +383,10 @@ func TestCommandsJSONAndHuman(t *testing.T) {
 // with, on fixed outcomes and checks the exact JSON and the readable text.
 func TestRunResultJSONAndHuman(t *testing.T) {
 	completed := controller.Outcome{
-		State: controller.StateCompleted, Commits: 2, Branch: "b", Worktree: "/w", OutDir: "/o",
+		State: controller.StateCompleted, Commits: 2, Branch: "b", Worktree: "/w",
 		PRURL: "https://github.com/o/r/pull/1", Artifacts: []controller.Artifact{{Kind: "summary", Path: "/p"}},
 	}
-	failed := controller.Outcome{State: controller.StateFailed, Error: "boom", ExitCode: 1, OutDir: "/o"}
+	failed := controller.Outcome{State: controller.StateFailed, Error: "boom", ExitCode: 1}
 	cases := []struct {
 		out  controller.Outcome
 		want string
