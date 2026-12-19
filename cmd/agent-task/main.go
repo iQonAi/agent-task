@@ -217,12 +217,6 @@ func runCancel(o *output, args []string) error {
 	})
 }
 
-// statusResult is the output of the status command.
-type statusResult struct {
-	Task   store.Task    `json:"task"`
-	Events []store.Event `json:"events"`
-}
-
 // runStatus shows a task's state and audit events.
 func runStatus(o *output, args []string) error {
 	fs := newFlagSet("status")
@@ -233,16 +227,16 @@ func runStatus(o *output, args []string) error {
 	if fs.NArg() != 1 || fs.Arg(0) == "" {
 		return badInput("id", "usage: agent-task status <id>")
 	}
-	task, events, err := client.New(*socket).Status(fs.Arg(0))
+	st, err := client.New(*socket).Status(fs.Arg(0))
 	if err != nil {
 		return err
 	}
-	if events == nil {
-		events = []store.Event{}
+	if st.Events == nil {
+		st.Events = []store.Event{}
 	}
-	return o.emit(statusResult{Task: task, Events: events}, func(w io.Writer) error {
-		fmt.Fprintf(w, "id:     %s\nstate:  %s\nsource: %s\n\nevents:\n", task.ID, task.State, task.Source)
-		for _, e := range events {
+	return o.emit(st, func(w io.Writer) error {
+		fmt.Fprintf(w, "id:     %s\nstate:  %s\nsource: %s\n\nevents:\n", st.Task.ID, st.Task.State, st.Task.Source)
+		for _, e := range st.Events {
 			fmt.Fprintf(w, "  %s  %-8s %s\n", e.TS.Format(time.RFC3339), e.Type, e.Message)
 		}
 		return nil

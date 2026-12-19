@@ -77,14 +77,17 @@ func (c *Client) Cancel(taskID string) error {
 	return c.post("/v1/tasks/"+url.PathEscape(taskID)+"/cancel", nil, nil)
 }
 
+// TaskStatus is a task and its audit events, as the daemon reports them.
+type TaskStatus struct {
+	Task   store.Task    `json:"task"`
+	Events []store.Event `json:"events"`
+}
+
 // Status returns a task and its audit events.
-func (c *Client) Status(taskID string) (task store.Task, events []store.Event, err error) {
-	var out struct {
-		Task   store.Task    `json:"task"`
-		Events []store.Event `json:"events"`
-	}
-	err = c.get("/v1/tasks/"+url.PathEscape(taskID), &out)
-	return out.Task, out.Events, err
+func (c *Client) Status(taskID string) (TaskStatus, error) {
+	var out TaskStatus
+	err := c.get("/v1/tasks/"+url.PathEscape(taskID), &out)
+	return out, err
 }
 
 // Error is an error answer (a non-2xx status) from the daemon, decoded from

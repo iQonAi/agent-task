@@ -44,9 +44,7 @@ func (o *output) fail(err error) int {
 		fmt.Fprintf(o.stderr, "agent-task: %v\n", err)
 		return code
 	}
-	if encErr := json.NewEncoder(o.stderr).Encode(api.ErrorBody{Error: detail}); encErr != nil {
-		fmt.Fprintf(o.stderr, "agent-task: %v\n", err)
-	}
+	json.NewEncoder(o.stderr).Encode(api.ErrorBody{Error: detail})
 	return code
 }
 
