@@ -345,6 +345,16 @@ func TestCommandsJSONAndHuman(t *testing.T) {
 			jsonWant:  `"unit_changed":true,"restart":{"status":"restarted"}`,
 			humanWant: `wrote credential "new-ref"`,
 		},
+		{
+			name: "creds set with the restart skipped",
+			args: func(t *testing.T) []string {
+				return []string{"creds", "set", "--from-file", writeFile(t, "secret", "s3cret\n"),
+					"--credentials-dir", t.TempDir(), "--unit-file", writeUnitFixture(t),
+					"--socket", testDaemon(t), "new-ref"}
+			},
+			jsonWant:  `"restart":{"status":"skipped","reason":"1 task(s) still running (t1)"`,
+			humanWant: "daemon restart skipped: 1 task(s) still running (t1)",
+		},
 	}
 
 	for _, tc := range cases {
@@ -409,7 +419,6 @@ func TestClassifyTypedErrors(t *testing.T) {
 	}{
 		{name: "task not completed", err: &taskNotCompletedError{State: "Failed", ExitCode: 1}, wantExit: exitInternal, wantCode: "task_not_completed"},
 		{name: "doctor checks failed", err: errChecksFailed, wantExit: exitFailed, wantCode: "checks_failed"},
-		{name: "restart skipped", err: errRestartSkipped, wantExit: exitBadInput, wantCode: "restart_skipped"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

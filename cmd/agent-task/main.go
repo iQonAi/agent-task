@@ -1039,17 +1039,11 @@ func runCredsSet(o *output, args []string) error {
 	}
 
 	result := credsSetResult{Ref: ref, Path: credPath, FileChanged: fileChanged, UnitChanged: unitChanged}
-	var restartErr error
 	if fileChanged || unitChanged {
-		var restart restartResult
-		restart, restartErr = maybeRestart(*socket, unitChanged, *force)
+		restart := maybeRestart(*socket, unitChanged, *force)
 		result.Restart = &restart
 	}
-
-	if err := o.emit(result, func(w io.Writer) error { return writeCredsSetResult(w, result, *unitPath) }); err != nil {
-		return err
-	}
-	return restartErr
+	return o.emit(result, func(w io.Writer) error { return writeCredsSetResult(w, result, *unitPath) })
 }
 
 // trimTrailingNewline strips a single trailing newline (and, if CRLF, the
@@ -1129,13 +1123,6 @@ func restartBlockReason(running []string, tasksErr error) string {
 	}
 }
 
-// errRestartSkipped signals that creds set wrote the credential
-// successfully but declined to restart the daemon -- in-flight tasks, or an
-// inconclusive in-flight check, blocked it without --force. The credential
-// write is not a failure; classify maps this to exit 2, since rerunning with
-// --force is the fix.
-var errRestartSkipped = errors.New("credential written, but the daemon restart was skipped (the output says why); rerun with --force or restart manually")
-
 // restartResult says what creds set did about restarting the daemon. Status
 // is restarted, skipped (blocked without --force), or manual (systemctl
 // failed, so the operator must run Command). Output holds what systemctl
@@ -1153,7 +1140,7 @@ func writeRestartResult(w io.Writer, r restartResult) error {
 	case "restarted":
 		fmt.Fprintln(w, "restarted agent-taskd")
 	case "skipped":
-		fmt.Fprintf(w, "%s; not restarting\n", r.Reason)
+		fmt.Fprintf(w, "daemon restart skipped: %s\n", r.Reason)
 		fmt.Fprintf(w, "rerun with --force to restart anyway, or restart manually later: %s\n", r.Command)
 	default:
 		fmt.Fprintf(w, "%s:\n", r.Reason)
@@ -1169,8 +1156,8 @@ func writeRestartResult(w io.Writer, r restartResult) error {
 // note: it runs `systemctl restart agent-taskd` itself, as the operator's
 // own action, rather than only printing a reminder. It checks the daemon's
 // own task list first so it doesn't kill an in-flight task; if the check is
-// blocked or inconclusive, it returns a skipped result with
-// errRestartSkipped and requires --force. UX choice: when
+// blocked or inconclusive, it returns a skipped result, and a restart then
+// needs --force. UX choice: when
 // nothing is running it just restarts and informs the operator, with no
 // extra confirmation prompt -- running `creds set` is already the
 // operator's own explicit action. unitChanged controls whether it reloads
@@ -1178,13 +1165,13 @@ func writeRestartResult(w io.Writer, r restartResult) error {
 // that changed on disk, but a daemon-reload on every run (including a
 // no-op) would be unnecessary. If systemctl itself fails (no systemd, or no
 // permission -- expected in dev/test environments), it returns a manual
-// result naming the command to run, with no error: the credential write
-// already succeeded, which is the important part.
-func maybeRestart(socketPath string, unitChanged, force bool) (restartResult, error) {
+// result naming the command to run. No outcome is an error: the credential
+// write already succeeded, which is the important part.
+func maybeRestart(socketPath string, unitChanged, force bool) restartResult {
 	const restartCmd = "sudo systemctl restart agent-taskd"
 	running, tasksErr := inFlightTaskIDs(client.New(socketPath))
 	if reason := restartBlockReason(running, tasksErr); reason != "" && !force {
-		return restartResult{Status: "skipped", Reason: reason, Command: restartCmd}, errRestartSkipped
+		return restartResult{Status: "skipped", Reason: reason, Command: restartCmd}
 	}
 
 	if unitChanged {
@@ -1194,7 +1181,7 @@ func maybeRestart(socketPath string, unitChanged, force bool) (restartResult, er
 				Reason:  "could not reload the systemd unit automatically; reload and restart manually for this change to take effect",
 				Command: "sudo systemctl daemon-reload && " + restartCmd,
 				Output:  strings.TrimSpace(string(out)),
-			}, nil
+			}
 		}
 	}
 
@@ -1204,10 +1191,10 @@ func maybeRestart(socketPath string, unitChanged, force bool) (restartResult, er
 			Reason:  "could not restart agent-taskd automatically; restart it manually for this change to take effect",
 			Command: restartCmd,
 			Output:  strings.TrimSpace(string(out)),
-		}, nil
+		}
 	}
 
-	return restartResult{Status: "restarted"}, nil
+	return restartResult{Status: "restarted"}
 }
 
 // runCredsList shows configured credential refs (names only, never values),
