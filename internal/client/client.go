@@ -10,7 +10,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"strings"
 	"time"
 
 	"github.com/iQonAi/agent-task/internal/api"
@@ -157,10 +156,9 @@ func (c *Client) do(method, path string, body, out any) error {
 	return nil
 }
 
-// decodeError turns a non-2xx answer into *Error. An older daemon's
-// {"error":"<message>"} body gives that message. Any other body (for example
-// a plain-text 404 from the router) becomes the message as text. In both
-// cases the code is taken from the status.
+// decodeError turns a non-2xx answer into *Error. A body that is not an
+// api.ErrorBody gives the code for the status and the status text as the
+// message.
 func decodeError(resp *http.Response) *Error {
 	e := &Error{Status: resp.StatusCode, Code: api.CodeForStatus(resp.StatusCode)}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
@@ -173,16 +171,6 @@ func decodeError(resp *http.Response) *Error {
 		e.Code, e.Message, e.Field = body.Error.Code, body.Error.Message, body.Error.Field
 		return e
 	}
-	var legacy struct {
-		Error string `json:"error"`
-	}
-	if json.Unmarshal(raw, &legacy) == nil && legacy.Error != "" {
-		e.Message = legacy.Error
-		return e
-	}
-	e.Message = strings.TrimSpace(string(raw))
-	if e.Message == "" {
-		e.Message = resp.Status
-	}
+	e.Message = resp.Status
 	return e
 }

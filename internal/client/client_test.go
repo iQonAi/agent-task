@@ -49,8 +49,8 @@ func TestErrorStatusIsReported(t *testing.T) {
 	if !errors.As(err, &de) {
 		t.Fatalf("err = %v, want a *client.Error", err)
 	}
-	if de.Status != http.StatusInternalServerError || de.Code != "internal" || de.Message != "boom" {
-		t.Fatalf("got %+v, want status 500, code internal, message boom", de)
+	if de.Status != http.StatusInternalServerError || de.Code != "internal" || de.Message != "500 Internal Server Error" {
+		t.Fatalf("got %+v, want status 500, code internal, and the status as the message", de)
 	}
 }
 
@@ -77,22 +77,5 @@ func TestNoDaemonIsAnError(t *testing.T) {
 	var ue *UnreachableError
 	if !errors.As(err, &ue) {
 		t.Fatalf("err = %v, want a *client.UnreachableError", err)
-	}
-}
-
-func TestLegacyStringErrorBodyIsDecoded(t *testing.T) {
-	sock := fakeDaemon(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusBadRequest)
-		w.Write([]byte(`{"error":"unknown repo \"nope\""}`))
-	}))
-
-	_, err := New(sock).Submit("nope", "mock", "x", 0)
-	var de *Error
-	if !errors.As(err, &de) {
-		t.Fatalf("err = %v, want a *client.Error", err)
-	}
-	if de.Code != "bad_input" || de.Message != `unknown repo "nope"` {
-		t.Fatalf("got %+v, want code bad_input and the legacy message", de)
 	}
 }
