@@ -2,10 +2,12 @@ package client
 
 import (
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/iQonAi/agent-task/internal/api"
 )
@@ -79,5 +81,52 @@ func TestNoDaemonIsAnError(t *testing.T) {
 	var ue *UnreachableError
 	if !errors.As(err, &ue) {
 		t.Fatalf("err = %v, want a *client.UnreachableError", err)
+	}
+}
+
+// TestDaemonUpButBrokenIsNotUnreachable covers a socket that accepts the
+// connection and then fails: closing it at once, or never answering. Only a
+// failed connect means the daemon is down, so these errors must not be
+// *UnreachableError, while a missing socket still is.
+func TestDaemonUpButBrokenIsNotUnreachable(t *testing.T) {
+	cases := []struct {
+		name   string
+		handle func(net.Conn)
+	}{
+		{"closes the connection", func(c net.Conn) { c.Close() }},
+		{"never answers", func(c net.Conn) { io.Copy(io.Discard, c); c.Close() }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sock := filepath.Join(t.TempDir(), "hung.sock")
+			ln, err := net.Listen("unix", sock)
+			if err != nil {
+				t.Fatalf("listen: %v", err)
+			}
+			t.Cleanup(func() { ln.Close() })
+			go func() {
+				for {
+					conn, err := ln.Accept()
+					if err != nil {
+						return
+					}
+					tc.handle(conn)
+				}
+			}()
+
+			c := New(sock)
+			c.http.Timeout = 200 * time.Millisecond
+			_, err = c.Repos()
+			var ue *UnreachableError
+			if err == nil || errors.As(err, &ue) {
+				t.Fatalf("err = %v, want a plain error that is not *client.UnreachableError", err)
+			}
+		})
+	}
+
+	_, err := New(filepath.Join(t.TempDir(), "missing.sock")).Repos()
+	var ue *UnreachableError
+	if !errors.As(err, &ue) {
+		t.Fatalf("missing socket: err = %v, want a *client.UnreachableError", err)
 	}
 }
