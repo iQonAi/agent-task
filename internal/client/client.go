@@ -90,10 +90,8 @@ func (c *Client) Status(taskID string) (task store.Task, events []store.Event, e
 // Error is an error answer (a non-2xx status) from the daemon, decoded from
 // its JSON error body.
 type Error struct {
-	Status  int
-	Code    string
-	Message string
-	Field   string
+	Status int
+	api.ErrorDetail
 }
 
 func (e *Error) Error() string {
@@ -160,7 +158,7 @@ func (c *Client) do(method, path string, body, out any) error {
 // api.ErrorBody gives the code for the status and the status text as the
 // message.
 func decodeError(resp *http.Response) *Error {
-	e := &Error{Status: resp.StatusCode, Code: api.CodeForStatus(resp.StatusCode)}
+	e := &Error{Status: resp.StatusCode, ErrorDetail: api.ErrorDetail{Code: api.CodeForStatus(resp.StatusCode)}}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	if err != nil {
 		e.Message = fmt.Sprintf("%s (read error body: %v)", resp.Status, err)
@@ -168,7 +166,7 @@ func decodeError(resp *http.Response) *Error {
 	}
 	var body api.ErrorBody
 	if json.Unmarshal(raw, &body) == nil && body.Error.Code != "" {
-		e.Code, e.Message, e.Field = body.Error.Code, body.Error.Message, body.Error.Field
+		e.ErrorDetail = body.Error
 		return e
 	}
 	e.Message = resp.Status

@@ -116,11 +116,10 @@ func classify(err error) (int, api.ErrorDetail) {
 	case errors.As(err, &unreachable):
 		return exitUnreachable, api.ErrorDetail{Code: "daemon_unreachable", Message: err.Error()}
 	case errors.As(err, &daemonErr):
-		detail := api.ErrorDetail{Code: daemonErr.Code, Message: daemonErr.Message, Field: daemonErr.Field}
 		if daemonErr.Status < 500 {
-			return exitBadInput, detail
+			return exitBadInput, daemonErr.ErrorDetail
 		}
-		return exitInternal, detail
+		return exitInternal, daemonErr.ErrorDetail
 	default:
 		return exitInternal, api.ErrorDetail{Code: "internal", Message: err.Error()}
 	}

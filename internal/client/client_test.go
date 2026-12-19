@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"path/filepath"
 	"testing"
+
+	"github.com/iQonAi/agent-task/internal/api"
 )
 
 // fakeDaemon serves handler on a temp Unix socket and returns its path.
@@ -66,7 +68,7 @@ func TestJSONErrorBodyIsDecoded(t *testing.T) {
 	if !errors.As(err, &de) {
 		t.Fatalf("err = %v, want a *client.Error", err)
 	}
-	want := Error{Status: 400, Code: "bad_input", Message: "repo is not registered", Field: "repo"}
+	want := Error{Status: 400, ErrorDetail: api.ErrorDetail{Code: "bad_input", Message: "repo is not registered", Field: "repo"}}
 	if *de != want {
 		t.Fatalf("got %+v, want %+v", *de, want)
 	}
