@@ -93,9 +93,9 @@ func badInput(field, format string, args ...any) error {
 
 // classify maps err to the process exit code and the error detail printed
 // for it. It is the only place that picks an exit code. Bad input, daemon
-// 4xx answers and a skipped restart exit 2; a daemon socket that cannot be
-// reached exits 3; failed doctor checks, a task that did not complete,
-// daemon 5xx answers and every other error exit 5. Codes 1 and 4 stay free
+// 3xx and 4xx answers and a skipped restart exit 2; a daemon socket that
+// cannot be reached exits 3; failed doctor checks, a task that did not
+// complete, daemon 5xx answers and every other error exit 5. Codes 1 and 4 stay free
 // for task-status results.
 func classify(err error) (int, api.ErrorDetail) {
 	var in *api.ValidationError
@@ -115,7 +115,7 @@ func classify(err error) (int, api.ErrorDetail) {
 		return exitUnreachable, api.ErrorDetail{Code: "daemon_unreachable", Message: err.Error()}
 	case errors.As(err, &daemonErr):
 		detail := api.ErrorDetail{Code: daemonErr.Code, Message: daemonErr.Message, Field: daemonErr.Field}
-		if daemonErr.Status >= 400 && daemonErr.Status < 500 {
+		if daemonErr.Status < 500 {
 			return exitBadInput, detail
 		}
 		return exitInternal, detail

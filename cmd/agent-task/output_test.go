@@ -62,6 +62,12 @@ func testDaemon(t *testing.T) string {
 // testDaemonWith is testDaemon with the given submitter.
 func testDaemonWith(t *testing.T, sub api.Submitter) string {
 	t.Helper()
+	return serveSocket(t, testDaemonHandler(t, sub))
+}
+
+// testDaemonHandler returns the real api.Server handler behind testDaemon.
+func testDaemonHandler(t *testing.T, sub api.Submitter) http.Handler {
+	t.Helper()
 	st, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
@@ -80,7 +86,40 @@ func testDaemonWith(t *testing.T, sub api.Submitter) string {
 	if err := st.InsertEvent("t1", "created", "task created"); err != nil {
 		t.Fatalf("seed event: %v", err)
 	}
-	return serveSocket(t, api.NewServer(st, sub).Handler())
+	return api.NewServer(st, sub).Handler()
+}
+
+// TestTaskIDsStayOnTaskPaths drives status and cancel with ids that hold URL
+// characters. Each must exit 2 with code bad_input or not_found, print
+// nothing on stdout, and send at most one request, to a task path.
+func TestTaskIDsStayOnTaskPaths(t *testing.T) {
+	var seen []string
+	daemon := testDaemonHandler(t, fakeSubmitter{})
+	sock := serveSocket(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = append(seen, r.RequestURI)
+		daemon.ServeHTTP(w, r)
+	}))
+	for _, cmd := range []string{"status", "cancel"} {
+		for _, id := range []string{"%zz", "../repos", "", "../../healthz", "t1#junk", "t1?x=1", ".", ".."} {
+			t.Run(cmd+" "+id, func(t *testing.T) {
+				seen = nil
+				code, stdout, stderr := runCLI(cmd, "--socket", sock, id)
+				if code != exitBadInput || stdout != "" {
+					t.Fatalf("exit %d, stdout %q, want exit %d and no stdout (stderr %q)", code, stdout, exitBadInput, stderr)
+				}
+				var body api.ErrorBody
+				if err := json.Unmarshal([]byte(stderr), &body); err != nil {
+					t.Fatalf("stderr is not a JSON error body: %v (%q)", err, stderr)
+				}
+				if body.Error.Code != "bad_input" && body.Error.Code != "not_found" {
+					t.Fatalf("error = %+v, want code bad_input or not_found", body.Error)
+				}
+				if len(seen) > 1 || (len(seen) == 1 && !strings.HasPrefix(seen[0], "/v1/tasks/")) {
+					t.Fatalf("requests = %q, want at most one, to a task path", seen)
+				}
+			})
+		}
+	}
 }
 
 // runCLI runs the CLI with args and returns its exit code, stdout, and stderr.

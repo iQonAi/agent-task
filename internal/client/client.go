@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -29,6 +30,9 @@ func New(socketPath string) *Client {
 		socket: socketPath,
 		http: &http.Client{
 			Timeout: requestTimeout,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
 			Transport: &http.Transport{
 				// ignore what ever the host URL names and always dial the socket
 				DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -71,7 +75,7 @@ func (c *Client) Submit(repo, agent, task string, issue int) (string, error) {
 
 // Cancel asks the daemon to cancel a running task.
 func (c *Client) Cancel(taskID string) error {
-	return c.post("/v1/tasks/"+taskID+"/cancel", nil, nil)
+	return c.post("/v1/tasks/"+url.PathEscape(taskID)+"/cancel", nil, nil)
 }
 
 // Status returns a task and its audit events.
@@ -80,7 +84,7 @@ func (c *Client) Status(taskID string) (task store.Task, events []store.Event, e
 		Task   store.Task    `json:"task"`
 		Events []store.Event `json:"events"`
 	}
-	err = c.get("/v1/tasks/"+taskID, &out)
+	err = c.get("/v1/tasks/"+url.PathEscape(taskID), &out)
 	return out.Task, out.Events, err
 }
 

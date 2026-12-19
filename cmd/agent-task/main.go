@@ -215,7 +215,7 @@ func runCancel(o *output, args []string) error {
 	if err := o.parseFlags(fs, args); err != nil {
 		return err
 	}
-	if fs.NArg() != 1 {
+	if fs.NArg() != 1 || fs.Arg(0) == "" {
 		return badInput("id", "usage: agent-task cancel <id>")
 	}
 	id := fs.Arg(0)
@@ -241,7 +241,7 @@ func runStatus(o *output, args []string) error {
 	if err := o.parseFlags(fs, args); err != nil {
 		return err
 	}
-	if fs.NArg() != 1 {
+	if fs.NArg() != 1 || fs.Arg(0) == "" {
 		return badInput("id", "usage: agent-task status <id>")
 	}
 	task, events, err := client.New(*socket).Status(fs.Arg(0))
