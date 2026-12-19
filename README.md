@@ -178,14 +178,13 @@ stderr (`field` is optional); with `--human` it prints one
 | Exit | Meaning | Error codes |
 | ---- | ------- | ----------- |
 | `0` | worked | |
-| `1` | `repos doctor` found a failed check (stdout lists which) | `checks_failed` |
+| `1` | `run`: the task failed; `repos doctor`: a check failed (stdout lists which) | `task_failed`, `checks_failed` |
 | `2` | bad input: a bad flag or argument, or the daemon rejected the request (3xx or 4xx) | `bad_input`, `not_found`, `method_not_allowed` |
-| `3` | the daemon socket could not be reached | `daemon_unreachable` |
-| `5` | `run` finished, but the task did not reach Completed | `task_not_completed` |
-| `5` | `run` finished and printed its result, but could not record the task; do not run it again | `index_failed` |
-| `5` | internal error, including a daemon 5xx answer (such as a full task queue) | `internal`, `unavailable` |
+| `3` | the daemon socket could not be reached, or the user has no permission on it | `daemon_unreachable` |
+| `4` | `run`: the task was cancelled or timed out | `task_cancelled`, `task_timed_out` |
+| `5` | internal error, including a daemon 5xx answer. `unavailable`: the queue is full or the daemon is stopping; retry later. `index_failed`: the task ran but was not recorded; do not run it again. `internal`: a bug or a host problem | `unavailable`, `index_failed`, `internal` |
 
-IQONAI-268 moves `task_not_completed` to exit code 1 or 4.
+`run` prints its result JSON on stdout for exits 0, 1, and 4.
 
 `creds set` exits 0 when it writes the credential but skips the daemon
 restart (tasks are running, or the check was inconclusive). Its JSON then has
