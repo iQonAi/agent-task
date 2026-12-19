@@ -201,6 +201,27 @@ func TestExitCodes(t *testing.T) {
 	}
 }
 
+// TestSocketPermissionDenied covers a socket the user cannot open: it exits
+// 3 with daemon_unreachable and says permission was denied on the socket.
+func TestSocketPermissionDenied(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores the socket's file mode")
+	}
+	sock := testDaemon(t)
+	if err := os.Chmod(sock, 0); err != nil {
+		t.Fatalf("chmod socket: %v", err)
+	}
+	code, _, stderr := runCLI("ls", "--socket", sock)
+	var body api.ErrorBody
+	if err := json.Unmarshal([]byte(stderr), &body); err != nil {
+		t.Fatalf("stderr is not a JSON error body: %v (%q)", err, stderr)
+	}
+	if code != exitUnreachable || body.Error.Code != "daemon_unreachable" ||
+		!strings.Contains(body.Error.Message, "permission denied on the socket; check that your user is in the socket's group") {
+		t.Fatalf("exit %d, error %+v, want exit 3 daemon_unreachable naming the socket permission", code, body.Error)
+	}
+}
+
 // TestDoctorFailedKeepsResult covers repos doctor with a failed check: it
 // exits 1 and still prints its result, with ok false, on stdout.
 func TestDoctorFailedKeepsResult(t *testing.T) {

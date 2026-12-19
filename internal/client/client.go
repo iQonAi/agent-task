@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/url"
@@ -108,6 +109,9 @@ type UnreachableError struct {
 }
 
 func (e *UnreachableError) Error() string {
+	if errors.Is(e.Err, fs.ErrPermission) {
+		return fmt.Sprintf("connect to daemon at %s: permission denied on the socket; check that your user is in the socket's group: %v", e.Socket, e.Err)
+	}
 	return fmt.Sprintf("connect to daemon at %s (is agent-taskd running?): %v", e.Socket, e.Err)
 }
 
