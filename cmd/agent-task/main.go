@@ -231,9 +231,6 @@ func runStatus(o *output, args []string) error {
 	if err != nil {
 		return err
 	}
-	if st.Events == nil {
-		st.Events = []store.Event{}
-	}
 	return o.emit(st, func(w io.Writer) error {
 		fmt.Fprintf(w, "id:     %s\nstate:  %s\nsource: %s\n\nevents:\n", st.Task.ID, st.Task.State, st.Task.Source)
 		for _, e := range st.Events {
@@ -541,9 +538,6 @@ func runReposList(o *output, args []string) error {
 	repos, err := client.New(*socket).Repos()
 	if err != nil {
 		return err
-	}
-	if repos == nil {
-		repos = []store.Repo{}
 	}
 
 	return o.emit(repos, func(w io.Writer) error {
@@ -1252,9 +1246,6 @@ func runLs(o *output, args []string) error {
 	tasks, err := client.New(*socket).Tasks()
 	if err != nil {
 		return err
-	}
-	if tasks == nil {
-		tasks = []store.Task{}
 	}
 	return o.emit(tasks, func(w io.Writer) error {
 		tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
