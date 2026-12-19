@@ -129,9 +129,9 @@ func runCLI(args ...string) (int, string, string) {
 	return code, stdout.String(), stderr.String()
 }
 
-// TestExitCodes covers one case per exit code: 0 worked, 2 bad input (local
-// or a daemon 4xx), 3 daemon not reachable, 5 daemon 5xx. A failing call
-// prints an api.ErrorBody on stderr.
+// TestExitCodes covers one case per exit code: 0 worked, 1 doctor checks
+// failed, 2 bad input (local or a daemon 4xx), 3 daemon not reachable, 5
+// daemon 5xx. A failing call prints an api.ErrorBody on stderr.
 func TestExitCodes(t *testing.T) {
 	sock := testDaemon(t)
 	broken := serveSocket(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -173,10 +173,10 @@ func TestExitCodes(t *testing.T) {
 			wantCode: exitInternal, wantError: "unavailable",
 		},
 		{
-			name: "5 doctor checks failed",
+			name: "1 doctor checks failed",
 			args: []string{"repos", "doctor", "--config", doctorConfig,
 				"--credentials-dir", t.TempDir(), "--unit-file", writeUnitFixture(t)},
-			wantCode: exitInternal, wantError: "checks_failed",
+			wantCode: exitFailed, wantError: "checks_failed",
 		},
 	}
 	for _, tc := range cases {
@@ -199,6 +199,23 @@ func TestExitCodes(t *testing.T) {
 				t.Fatalf("error field = %q, want %q", body.Error.Field, tc.wantField)
 			}
 		})
+	}
+}
+
+// TestDoctorFailedKeepsResult covers repos doctor with a failed check: it
+// exits 1 and still prints its result, with ok false, on stdout.
+func TestDoctorFailedKeepsResult(t *testing.T) {
+	config := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(config, []byte("repos:\n  - {name: a, owner: o, repo: r, token_ref: gh-token-a}\n"), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	code, stdout, _ := runCLI("repos", "doctor", "--config", config, "--credentials-dir", t.TempDir(), "--unit-file", writeUnitFixture(t))
+	var result doctorResult
+	if err := json.Unmarshal([]byte(stdout), &result); err != nil {
+		t.Fatalf("stdout is not a doctor result: %v (%q)", err, stdout)
+	}
+	if code != exitFailed || result.OK || len(result.Repos) != 1 {
+		t.Fatalf("exit %d, result %+v, want exit %d and one repo with ok false", code, result, exitFailed)
 	}
 }
 
@@ -391,7 +408,7 @@ func TestClassifyTypedErrors(t *testing.T) {
 		wantCode string
 	}{
 		{name: "task not completed", err: &taskNotCompletedError{State: "Failed", ExitCode: 1}, wantExit: exitInternal, wantCode: "task_not_completed"},
-		{name: "doctor checks failed", err: errChecksFailed, wantExit: exitInternal, wantCode: "checks_failed"},
+		{name: "doctor checks failed", err: errChecksFailed, wantExit: exitFailed, wantCode: "checks_failed"},
 		{name: "restart skipped", err: errRestartSkipped, wantExit: exitBadInput, wantCode: "restart_skipped"},
 	}
 	for _, tc := range cases {

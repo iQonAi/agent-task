@@ -177,10 +177,10 @@ stderr (`field` is optional); with `--human` it prints one
 | Exit | Meaning | Error codes |
 | ---- | ------- | ----------- |
 | `0` | worked | |
+| `1` | `repos doctor` found a failed check (stdout lists which) | `checks_failed` |
 | `2` | bad input: a bad flag or argument, or the daemon rejected the request (3xx or 4xx) | `bad_input`, `not_found`, `method_not_allowed` |
 | `2` | `creds set` wrote the credential but skipped the daemon restart (tasks running, or the check was inconclusive); rerun with `--force` or restart by hand | `restart_skipped` |
 | `3` | the daemon socket could not be reached | `daemon_unreachable` |
-| `5` | `repos doctor` found a failed check (the output lists which) | `checks_failed` |
 | `5` | `run` finished, but the task did not reach Completed | `task_not_completed` |
 | `5` | internal error, including a daemon 5xx answer (such as a full task queue) | `internal`, `unavailable` |
 

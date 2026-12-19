@@ -13,6 +13,7 @@ import (
 
 const (
 	exitOK          = 0
+	exitFailed      = 1
 	exitBadInput    = 2
 	exitUnreachable = 3
 	exitInternal    = 5
@@ -94,9 +95,9 @@ func badInput(field, format string, args ...any) error {
 // classify maps err to the process exit code and the error detail printed
 // for it. It is the only place that picks an exit code. Bad input, daemon
 // 3xx and 4xx answers and a skipped restart exit 2; a daemon socket that
-// cannot be reached exits 3; failed doctor checks, a task that did not
-// complete, daemon 5xx answers and every other error exit 5. Codes 1 and 4 stay free
-// for task-status results.
+// cannot be reached exits 3; failed doctor checks exit 1; a task that did
+// not complete, daemon 5xx answers and every other error exit 5. Code 4
+// stays free for task-status results.
 func classify(err error) (int, api.ErrorDetail) {
 	var in *api.ValidationError
 	var unreachable *client.UnreachableError
@@ -104,7 +105,7 @@ func classify(err error) (int, api.ErrorDetail) {
 	var notCompleted *taskNotCompletedError
 	switch {
 	case errors.Is(err, errChecksFailed):
-		return exitInternal, api.ErrorDetail{Code: "checks_failed", Message: err.Error()}
+		return exitFailed, api.ErrorDetail{Code: "checks_failed", Message: err.Error()}
 	case errors.As(err, &notCompleted):
 		return exitInternal, api.ErrorDetail{Code: "task_not_completed", Message: err.Error()}
 	case errors.As(err, &in):
