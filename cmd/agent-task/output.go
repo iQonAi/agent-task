@@ -16,6 +16,7 @@ const (
 	exitFailed      = 1
 	exitBadInput    = 2
 	exitUnreachable = 3
+	exitStopped     = 4
 	exitInternal    = 5
 )
 
@@ -91,8 +92,8 @@ func badInput(field, format string, args ...any) error {
 }
 
 // exitError is a command result that is not a success and has its own exit
-// code and error code, such as failed doctor checks or a task that did not
-// complete.
+// code and error code, such as failed doctor checks or a task that failed,
+// was cancelled, or timed out.
 type exitError struct {
 	exit int
 	code string

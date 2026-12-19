@@ -118,7 +118,7 @@ func usage(w io.Writer) {
 
 Output is JSON by default; add --human anywhere (before any --) for readable
 text. --human is reserved: no command uses it for anything else.
-Exit codes: 0 worked, 1 a check failed, 2 bad input, 3 daemon not reachable, 5 internal error.
+Exit codes: 0 worked, 1 task or check failed, 2 bad input, 3 daemon unreachable, 4 cancelled or timed out, 5 internal error.
 
 usage:
 	agent-task serve [--config PATH]	start the daemon (Unix socket)
@@ -423,14 +423,28 @@ func runRun(o *output, args []string) error {
 		return indexFailed(req.TaskID, err)
 	}
 
-	if out.State != controller.StateCompleted {
-		msg := fmt.Sprintf("task did not complete (state=%s, exit=%d)", out.State, out.ExitCode)
-		if out.Error != "" {
-			msg += ": " + out.Error
-		}
-		return &exitError{exit: exitInternal, code: "task_not_completed", err: errors.New(msg)}
+	return outcomeError(out)
+}
+
+// outcomeError returns nil for a Completed task. A task that was cancelled
+// or timed out returns an exitError with exit 4; any other end returns one
+// with exit 1, task_failed.
+func outcomeError(out controller.Outcome) error {
+	if out.State == controller.StateCompleted {
+		return nil
 	}
-	return nil
+	msg := fmt.Sprintf("task did not complete (state=%s, exit=%d)", out.State, out.ExitCode)
+	if out.Error != "" {
+		msg += ": " + out.Error
+	}
+	e := &exitError{exit: exitFailed, code: "task_failed", err: errors.New(msg)}
+	switch {
+	case out.State == controller.StateCancelled:
+		e.exit, e.code = exitStopped, "task_cancelled"
+	case out.State == controller.StateFailed && out.Error == "timeout":
+		e.exit, e.code = exitStopped, "task_timed_out"
+	}
+	return e
 }
 
 // indexRun records a finished run, its repo and its artifacts in the store

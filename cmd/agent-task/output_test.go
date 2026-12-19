@@ -422,7 +422,6 @@ func TestClassifyTypedErrors(t *testing.T) {
 		wantExit int
 		wantCode string
 	}{
-		{name: "task not completed", err: &exitError{exit: exitInternal, code: "task_not_completed", err: errors.New("task did not complete (state=Failed, exit=1)")}, wantExit: exitInternal, wantCode: "task_not_completed"},
 		{name: "doctor checks failed", err: errChecksFailed, wantExit: exitFailed, wantCode: "checks_failed"},
 	}
 	for _, tc := range cases {
@@ -432,6 +431,34 @@ func TestClassifyTypedErrors(t *testing.T) {
 				t.Fatalf("classify = (%d, %q), want (%d, %q)", exit, detail.Code, tc.wantExit, tc.wantCode)
 			}
 		})
+	}
+}
+
+// TestOutcomeError covers how run reports each terminal state: Completed is
+// no error, Failed exits 1, and a cancel or a timeout exits 4.
+func TestOutcomeError(t *testing.T) {
+	cases := []struct {
+		name     string
+		out      controller.Outcome
+		wantExit int
+		wantCode string
+	}{
+		{name: "failed", out: controller.Outcome{State: controller.StateFailed, ExitCode: 1, Error: "agent exited 1"}, wantExit: exitFailed, wantCode: "task_failed"},
+		{name: "daemon shutdown", out: controller.Outcome{State: controller.StateFailed, Error: "interrupted by daemon shutdown"}, wantExit: exitFailed, wantCode: "task_failed"},
+		{name: "cancelled", out: controller.Outcome{State: controller.StateCancelled, Error: "cancelled"}, wantExit: exitStopped, wantCode: "task_cancelled"},
+		{name: "timed out", out: controller.Outcome{State: controller.StateFailed, Error: "timeout"}, wantExit: exitStopped, wantCode: "task_timed_out"},
+		{name: "unknown state", out: controller.Outcome{State: "Weird"}, wantExit: exitFailed, wantCode: "task_failed"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			exit, detail := classify(outcomeError(tc.out))
+			if exit != tc.wantExit || detail.Code != tc.wantCode || !strings.Contains(detail.Message, "state="+tc.out.State) {
+				t.Fatalf("classify = (%d, %+v), want (%d, %q)", exit, detail, tc.wantExit, tc.wantCode)
+			}
+		})
+	}
+	if err := outcomeError(controller.Outcome{State: controller.StateCompleted}); err != nil {
+		t.Fatalf("completed: err = %v, want nil", err)
 	}
 }
 
