@@ -55,10 +55,7 @@ func main() {
 // program name. The default output is JSON; see splitHuman for --human.
 func run(args []string, stdout, stderr io.Writer) int {
 	o := &output{stdout: stdout, stderr: stderr}
-	human, rest, err := splitHuman(args)
-	if err != nil {
-		return o.fail(err)
-	}
+	human, rest := splitHuman(args)
 	o.human = human
 	if len(rest) == 0 {
 		if o.human {
@@ -67,6 +64,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return o.fail(badInput("", "missing command (run agent-task --human for usage)"))
 	}
 
+	var err error
 	switch rest[0] {
 	case "serve":
 		err = runServe(o, rest[1:])
@@ -98,29 +96,20 @@ func run(args []string, stdout, stderr io.Writer) int {
 }
 
 // splitHuman takes the reserved --human flag out of args, anywhere before a
-// "--" argument, and returns the remaining args. --human and -human mean
-// true; --human=true and --human=false set it explicitly. Args after "--"
-// are kept as given.
-func splitHuman(args []string) (human bool, rest []string, err error) {
+// "--" argument, and returns the remaining args. Only the exact spelling
+// --human counts; args after "--" are kept as given.
+func splitHuman(args []string) (human bool, rest []string) {
 	for i, a := range args {
 		if a == "--" {
-			return human, append(rest, args[i:]...), nil
+			return human, append(rest, args[i:]...)
 		}
-		name, value, hasValue := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(a, "-"), "-"), "=")
-		if !strings.HasPrefix(a, "-") || name != "human" {
-			rest = append(rest, a)
+		if a == "--human" {
+			human = true
 			continue
 		}
-		switch {
-		case !hasValue, value == "true":
-			human = true
-		case value == "false":
-			human = false
-		default:
-			return false, nil, badInput("human", "--human takes true or false, got %q", value)
-		}
+		rest = append(rest, a)
 	}
-	return human, rest, nil
+	return human, rest
 }
 
 // usage writes the command summary to w.

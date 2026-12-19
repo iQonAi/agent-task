@@ -430,38 +430,44 @@ func TestClassifyTypedErrors(t *testing.T) {
 	}
 }
 
-// TestSplitHuman covers the reserved --human flag: its spellings, explicit
-// true and false values, a bad value, and that args after "--" stay as given.
+// TestSplitHuman covers the reserved --human flag: only the exact spelling
+// counts, other spellings stay in the args, and args after "--" stay as given.
 func TestSplitHuman(t *testing.T) {
 	cases := []struct {
 		name      string
 		args      []string
 		wantHuman bool
 		wantRest  []string
-		wantErr   bool
 	}{
 		{name: "absent", args: []string{"ls"}, wantRest: []string{"ls"}},
 		{name: "before the command", args: []string{"--human", "ls"}, wantHuman: true, wantRest: []string{"ls"}},
-		{name: "after the command", args: []string{"ls", "-human"}, wantHuman: true, wantRest: []string{"ls"}},
-		{name: "explicit true", args: []string{"ls", "--human=true"}, wantHuman: true, wantRest: []string{"ls"}},
-		{name: "explicit false", args: []string{"--human", "ls", "--human=false"}, wantRest: []string{"ls"}},
+		{name: "after the command", args: []string{"ls", "--human"}, wantHuman: true, wantRest: []string{"ls"}},
+		{name: "single dash kept", args: []string{"ls", "-human"}, wantRest: []string{"ls", "-human"}},
+		{name: "value kept", args: []string{"ls", "--human=true"}, wantRest: []string{"ls", "--human=true"}},
 		{name: "kept after --", args: []string{"ls", "--", "--human"}, wantRest: []string{"ls", "--", "--human"}},
-		{name: "bad value", args: []string{"ls", "--human=yes"}, wantErr: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			human, rest, err := splitHuman(tc.args)
-			if tc.wantErr {
-				if err == nil {
-					t.Fatalf("splitHuman(%q) error = nil, want an error", tc.args)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("splitHuman(%q) error = %v", tc.args, err)
-			}
+			human, rest := splitHuman(tc.args)
 			if human != tc.wantHuman || strings.Join(rest, " ") != strings.Join(tc.wantRest, " ") {
 				t.Fatalf("splitHuman(%q) = (%v, %q), want (%v, %q)", tc.args, human, rest, tc.wantHuman, tc.wantRest)
+			}
+		})
+	}
+}
+
+// TestOtherHumanSpellingsAreUnknownFlags covers spellings of --human other
+// than the exact one: each reaches the command's flag parser and exits 2.
+func TestOtherHumanSpellingsAreUnknownFlags(t *testing.T) {
+	for _, flag := range []string{"-human", "--human=true", "--human=false"} {
+		t.Run(flag, func(t *testing.T) {
+			code, stdout, stderr := runCLI("ls", flag)
+			var body api.ErrorBody
+			if err := json.Unmarshal([]byte(stderr), &body); err != nil {
+				t.Fatalf("stderr is not a JSON error body: %v (%q)", err, stderr)
+			}
+			if code != exitBadInput || stdout != "" || body.Error.Code != "bad_input" {
+				t.Fatalf("exit %d, stdout %q, error %+v, want exit %d, no stdout, code bad_input", code, stdout, body.Error, exitBadInput)
 			}
 		})
 	}

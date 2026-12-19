@@ -168,7 +168,8 @@ agent-task cancel <task-id>
 
 Every command prints JSON on stdout by default, so a script or agent can
 parse it; add `--human` anywhere on the command line (before any `--`) for
-readable text. `--human` also takes `--human=true` or `--human=false`. The
+readable text. Only the exact spelling `--human` counts; `-human` or
+`--human=true` reach the command and fail as an unknown flag (exit 2). The
 flag is reserved: no command uses the name for anything else. A failed
 command prints `{"error":{"code":"...","message":"...","field":"..."}}` on
 stderr (`field` is optional); with `--human` it prints one
