@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -1114,24 +1113,12 @@ func inFlightTaskIDs(c taskLister) ([]string, error) {
 	return ids, nil
 }
 
-// daemonUnreachable reports whether err indicates nothing is listening on
-// the daemon socket at all: a dial failure (connection refused, or the
-// socket path doesn't exist -- both surface as a *net.OpError with
-// Op "dial"). Per issue #57's design note, that case has nothing running,
-// so a restart is safe. Any other error -- including a timeout, which can
-// mean the daemon accepted the connection but is hung -- is not treated as
-// safe.
-func daemonUnreachable(err error) bool {
-	var opErr *net.OpError
-	return errors.As(err, &opErr) && opErr.Op == "dial"
-}
-
 // restartBlockReason returns why the self-service restart must not proceed
 // without --force, or "" if it may proceed. tasksErr is the error (if any)
 // from listing the daemon's tasks.
 func restartBlockReason(running []string, tasksErr error) string {
 	switch {
-	case tasksErr != nil && daemonUnreachable(tasksErr):
+	case errors.As(tasksErr, new(*client.UnreachableError)):
 		return "" // nothing listening at all: nothing running, safe
 	case tasksErr != nil:
 		return fmt.Sprintf("could not confirm the daemon has no in-flight tasks: %v", tasksErr)

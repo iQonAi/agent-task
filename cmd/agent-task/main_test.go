@@ -6,12 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/iQonAi/agent-task/internal/client"
 	"github.com/iQonAi/agent-task/internal/config"
 	"github.com/iQonAi/agent-task/internal/store"
 )
@@ -410,40 +410,12 @@ func (fakeTimeoutErr) Error() string   { return "context deadline exceeded" }
 func (fakeTimeoutErr) Timeout() bool   { return true }
 func (fakeTimeoutErr) Temporary() bool { return true }
 
-// TestDaemonUnreachable covers the critical distinction from finding 3: a
-// dial failure (connection refused / no such socket) means nothing is
-// listening, which is safe; a timeout or any other error does not, because
-// it can mean the daemon is up but hung.
-func TestDaemonUnreachable(t *testing.T) {
-	dialErr := &net.OpError{Op: "dial", Net: "unix", Err: fmt.Errorf("connection refused")}
-	readErr := &net.OpError{Op: "read", Net: "unix", Err: fmt.Errorf("broken pipe")}
-
-	cases := []struct {
-		name string
-		err  error
-		want bool
-	}{
-		{name: "dial failure is unreachable", err: dialErr, want: true},
-		{name: "dial failure wrapped by fmt.Errorf is still unreachable", err: fmt.Errorf("connect to daemon: %w", dialErr), want: true},
-		{name: "a non-dial OpError is not unreachable", err: readErr, want: false},
-		{name: "a timeout is not unreachable", err: fakeTimeoutErr{}, want: false},
-		{name: "a generic error is not unreachable", err: fmt.Errorf("decode response: boom"), want: false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := daemonUnreachable(tc.err); got != tc.want {
-				t.Fatalf("daemonUnreachable(%v) = %v, want %v", tc.err, got, tc.want)
-			}
-		})
-	}
-}
-
 // TestRestartBlockReason covers the --force gating end to end: running
 // tasks block a restart unless --force is set; a daemon that isn't
 // listening at all never blocks; but an inconclusive check (e.g. a
 // timeout) blocks too, same as running tasks, per finding 3.
 func TestRestartBlockReason(t *testing.T) {
-	dialErr := &net.OpError{Op: "dial", Net: "unix", Err: fmt.Errorf("connection refused")}
+	unreachable := &client.UnreachableError{Socket: "/nonexistent.sock", Err: fmt.Errorf("connection refused")}
 
 	cases := []struct {
 		name        string
@@ -453,7 +425,7 @@ func TestRestartBlockReason(t *testing.T) {
 	}{
 		{name: "nothing running, no error: proceed", running: nil, tasksErr: nil, wantBlocked: false},
 		{name: "tasks running: blocked", running: []string{"t1"}, tasksErr: nil, wantBlocked: true},
-		{name: "daemon not listening at all: proceed", running: nil, tasksErr: dialErr, wantBlocked: false},
+		{name: "daemon not listening at all: proceed", running: nil, tasksErr: unreachable, wantBlocked: false},
 		{name: "inconclusive error (e.g. timeout): blocked", running: nil, tasksErr: fakeTimeoutErr{}, wantBlocked: true},
 	}
 	for _, tc := range cases {
