@@ -84,19 +84,11 @@ func (o *output) parseFlagsOnly(fs *flag.FlagSet, args []string) error {
 	return nil
 }
 
-// inputError is a problem with the command line the caller gave: a bad flag,
-// a missing argument, or a value that names nothing. field, when set, names
-// the flag or argument at fault.
-type inputError struct {
-	field string
-	msg   string
-}
-
-func (e *inputError) Error() string { return e.msg }
-
-// badInput returns an inputError for field with a formatted message.
+// badInput returns an api.ValidationError for a problem with the command
+// line: a bad flag, a missing argument, or a value that names nothing. field,
+// when set, names the flag or argument at fault.
 func badInput(field, format string, args ...any) error {
-	return &inputError{field: field, msg: fmt.Sprintf(format, args...)}
+	return &api.ValidationError{Field: field, Message: fmt.Sprintf(format, args...)}
 }
 
 // classify maps err to the process exit code and the error detail printed
@@ -106,7 +98,7 @@ func badInput(field, format string, args ...any) error {
 // daemon 5xx answers and every other error exit 5. Codes 1 and 4 stay free
 // for task-status results.
 func classify(err error) (int, api.ErrorDetail) {
-	var in *inputError
+	var in *api.ValidationError
 	var unreachable *client.UnreachableError
 	var daemonErr *client.Error
 	var notCompleted *taskNotCompletedError
@@ -116,7 +108,7 @@ func classify(err error) (int, api.ErrorDetail) {
 	case errors.As(err, &notCompleted):
 		return exitInternal, api.ErrorDetail{Code: "task_not_completed", Message: err.Error()}
 	case errors.As(err, &in):
-		return exitBadInput, api.ErrorDetail{Code: "bad_input", Message: err.Error(), Field: in.field}
+		return exitBadInput, api.ErrorDetail{Code: "bad_input", Message: err.Error(), Field: in.Field}
 	case errors.Is(err, errRestartSkipped):
 		return exitBadInput, api.ErrorDetail{Code: "restart_skipped", Message: err.Error()}
 	case errors.As(err, &unreachable):

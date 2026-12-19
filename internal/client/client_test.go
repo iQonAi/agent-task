@@ -58,7 +58,7 @@ func TestJSONErrorBodyIsDecoded(t *testing.T) {
 	sock := fakeDaemon(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)
-		w.Write([]byte(`{"error":{"code":"bad_request","message":"repo is not registered","field":"repo"}}`))
+		w.Write([]byte(`{"error":{"code":"bad_input","message":"repo is not registered","field":"repo"}}`))
 	}))
 
 	_, err := New(sock).Submit("nope", "mock", "x", 0)
@@ -66,7 +66,7 @@ func TestJSONErrorBodyIsDecoded(t *testing.T) {
 	if !errors.As(err, &de) {
 		t.Fatalf("err = %v, want a *client.Error", err)
 	}
-	want := Error{Status: 400, Code: "bad_request", Message: "repo is not registered", Field: "repo"}
+	want := Error{Status: 400, Code: "bad_input", Message: "repo is not registered", Field: "repo"}
 	if *de != want {
 		t.Fatalf("got %+v, want %+v", *de, want)
 	}
@@ -92,7 +92,7 @@ func TestLegacyStringErrorBodyIsDecoded(t *testing.T) {
 	if !errors.As(err, &de) {
 		t.Fatalf("err = %v, want a *client.Error", err)
 	}
-	if de.Code != "bad_request" || de.Message != `unknown repo "nope"` {
-		t.Fatalf("got %+v, want code bad_request and the legacy message", de)
+	if de.Code != "bad_input" || de.Message != `unknown repo "nope"` {
+		t.Fatalf("got %+v, want code bad_input and the legacy message", de)
 	}
 }

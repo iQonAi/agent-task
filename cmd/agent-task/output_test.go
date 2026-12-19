@@ -102,6 +102,7 @@ func TestExitCodes(t *testing.T) {
 	}))
 	missing := filepath.Join(t.TempDir(), "missing.sock")
 	fullQueue := testDaemonWith(t, fakeSubmitter{submitErr: &api.UnavailableError{Err: pool.ErrQueueFull}})
+	rejecting := testDaemonWith(t, fakeSubmitter{submitErr: &api.ValidationError{Field: "repo", Message: `unknown repo "nope"`}})
 	doctorConfig := filepath.Join(t.TempDir(), "config.yaml")
 	if err := os.WriteFile(doctorConfig, []byte("repos:\n  - {name: a, owner: o, repo: r, token_ref: gh-token-a}\n"), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
@@ -120,6 +121,11 @@ func TestExitCodes(t *testing.T) {
 		{name: "2 unknown flag", args: []string{"ls", "--nope"}, wantCode: exitBadInput, wantError: "bad_input"},
 		{name: "2 unknown command", args: []string{"frobnicate"}, wantCode: exitBadInput, wantError: "bad_input"},
 		{name: "2 daemon 4xx", args: []string{"status", "--socket", sock, "nope"}, wantCode: exitBadInput, wantError: "not_found"},
+		{
+			name:     "2 daemon rejects input",
+			args:     []string{"submit", "--socket", rejecting, "--repo", "nope", "--agent", "mock", "--task", "x"},
+			wantCode: exitBadInput, wantError: "bad_input", wantField: "repo",
+		},
 		{name: "3 daemon unreachable", args: []string{"ls", "--socket", missing}, wantCode: exitUnreachable, wantError: "daemon_unreachable"},
 		{name: "5 daemon 5xx", args: []string{"ls", "--socket", broken}, wantCode: exitInternal, wantError: "internal"},
 		{

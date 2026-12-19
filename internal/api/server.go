@@ -23,8 +23,8 @@ type SubmitRequest struct {
 	Issue int    `json:"issue,omitempty"`
 }
 
-// ValidationError is a Submit error caused by the request itself. The
-// server answers it with 400; Field names the request field at fault.
+// ValidationError is an error caused by the request itself. The server
+// answers it with 400 and code bad_input; Field names the field at fault.
 type ValidationError struct {
 	Field   string
 	Message string
@@ -245,7 +245,7 @@ func CodeForStatus(status int) string {
 	case status >= 500:
 		return "internal"
 	default:
-		return "bad_request"
+		return "bad_input"
 	}
 }
 
