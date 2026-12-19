@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/iQonAi/agent-task/internal/client"
@@ -416,16 +417,19 @@ func (fakeTimeoutErr) Temporary() bool { return true }
 // timeout) blocks too, same as running tasks, per finding 3.
 func TestRestartBlockReason(t *testing.T) {
 	unreachable := &client.UnreachableError{Socket: "/nonexistent.sock", Err: fmt.Errorf("connection refused")}
+	denied := &client.UnreachableError{Socket: "/run/agent-task/agent-task.sock", Err: fmt.Errorf("dial unix: %w", syscall.EACCES)}
 
 	cases := []struct {
 		name        string
 		running     []string
 		tasksErr    error
 		wantBlocked bool
+		wantReason  string
 	}{
 		{name: "nothing running, no error: proceed", running: nil, tasksErr: nil, wantBlocked: false},
 		{name: "tasks running: blocked", running: []string{"t1"}, tasksErr: nil, wantBlocked: true},
 		{name: "daemon not listening at all: proceed", running: nil, tasksErr: unreachable, wantBlocked: false},
+		{name: "permission denied on the socket: blocked", running: nil, tasksErr: denied, wantBlocked: true, wantReason: "permission denied on the daemon socket"},
 		{name: "inconclusive error (e.g. timeout): blocked", running: nil, tasksErr: fakeTimeoutErr{}, wantBlocked: true},
 	}
 	for _, tc := range cases {
@@ -434,6 +438,9 @@ func TestRestartBlockReason(t *testing.T) {
 			if blocked := reason != ""; blocked != tc.wantBlocked {
 				t.Fatalf("restartBlockReason(%v, %v) = %q (blocked=%v), want blocked=%v",
 					tc.running, tc.tasksErr, reason, blocked, tc.wantBlocked)
+			}
+			if !strings.Contains(reason, tc.wantReason) {
+				t.Fatalf("reason = %q, want it to contain %q", reason, tc.wantReason)
 			}
 		})
 	}

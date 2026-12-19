@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -1079,10 +1080,13 @@ func inFlightTaskIDs(c taskLister) ([]string, error) {
 }
 
 // restartBlockReason returns why the self-service restart must not proceed
-// without --force, or "" if it may proceed. tasksErr is the error (if any)
+// without --force, or "" if it may proceed. Only a socket that cannot be
+// reached at all counts as safe; a permission error on it blocks. tasksErr is the error (if any)
 // from listing the daemon's tasks.
 func restartBlockReason(running []string, tasksErr error) string {
 	switch {
+	case errors.As(tasksErr, new(*client.UnreachableError)) && errors.Is(tasksErr, fs.ErrPermission):
+		return fmt.Sprintf("permission denied on the daemon socket, so the daemon may still be running: %v", tasksErr)
 	case errors.As(tasksErr, new(*client.UnreachableError)):
 		return "" // nothing listening at all: nothing running, safe
 	case tasksErr != nil:
