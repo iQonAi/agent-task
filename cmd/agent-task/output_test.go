@@ -583,6 +583,26 @@ func TestRunBadAuthWritesNothing(t *testing.T) {
 	}
 }
 
+// TestRunBadWorkDirWritesNothing covers a run whose --work-dir is missing or
+// is a file: it exits 2 on field work-dir before it creates the data dir.
+func TestRunBadWorkDirWritesNothing(t *testing.T) {
+	aFile := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(aFile, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, workDir := range map[string]string{"missing": filepath.Join(t.TempDir(), "missing"), "file": aFile} {
+		t.Run(name, func(t *testing.T) {
+			dataDir := filepath.Join(t.TempDir(), "data")
+			code, _, stderr := runCLI("run", "--task", "x", "--repo-url", "file:///nowhere", "--agent", "mock",
+				"--work-dir", workDir, "--data-dir", dataDir)
+			assertInputError(t, code, stderr, "work-dir")
+			if _, err := os.Stat(dataDir); !os.IsNotExist(err) {
+				t.Fatalf("data dir exists after a bad --work-dir (stat err %v)", err)
+			}
+		})
+	}
+}
+
 // TestNamedFileErrorsWriteNothing covers commands that write: when a file
 // the caller named cannot be read, the command exits 2 on that field and
 // writes nothing.

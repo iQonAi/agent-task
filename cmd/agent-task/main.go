@@ -355,6 +355,13 @@ func runRun(o *output, args []string) error {
 		}
 		authValue = strings.TrimSpace(string(b))
 	}
+	if *workDir != "" {
+		if info, err := os.Stat(*workDir); err != nil {
+			return badInput("work-dir", "%v", err)
+		} else if !info.IsDir() {
+			return badInput("work-dir", "%s is not a directory", *workDir)
+		}
+	}
 
 	wd := *workDir
 	if wd == "" {
