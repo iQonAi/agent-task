@@ -249,52 +249,26 @@ func runStatus(o *output, args []string) error {
 	})
 }
 
-// runResult is the output of the run command.
-type runResult struct {
-	TaskID    string        `json:"task_id"`
-	State     string        `json:"state"`
-	Error     string        `json:"error,omitempty"`
-	Commits   int           `json:"commits"`
-	ExitCode  int           `json:"exit_code"`
-	Branch    string        `json:"branch"`
-	Worktree  string        `json:"worktree"`
-	PRURL     string        `json:"pr_url,omitempty"`
-	Artifacts []runArtifact `json:"artifacts"`
-}
-
-// runArtifact is one artifact file in a runResult.
-type runArtifact struct {
-	Kind string `json:"kind"`
-	Path string `json:"path"`
-}
-
-// newRunResult builds the run command's output from a controller outcome.
-func newRunResult(taskID string, out controller.Outcome) runResult {
-	r := runResult{
-		TaskID: taskID, State: out.State, Error: out.Error, Commits: out.Commits,
-		ExitCode: out.ExitCode, Branch: out.Branch, Worktree: out.Worktree, PRURL: out.PRURL,
-		Artifacts: []runArtifact{},
+// printRun writes the run command's result: the task id and its outcome.
+func printRun(o *output, taskID string, out controller.Outcome) error {
+	if out.Artifacts == nil {
+		out.Artifacts = []controller.Artifact{}
 	}
-	for _, a := range out.Artifacts {
-		r.Artifacts = append(r.Artifacts, runArtifact{Kind: a.Kind, Path: a.Path})
-	}
-	return r
-}
-
-// writeRunResult writes r as the readable text of the run command.
-func writeRunResult(w io.Writer, r runResult) error {
-	fmt.Fprintf(w, "state:    %s\n", r.State)
-	fmt.Fprintf(w, "commits:  %d\n", r.Commits)
-	fmt.Fprintf(w, "exit:     %d\n", r.ExitCode)
-	fmt.Fprintf(w, "branch:   %s\n", r.Branch)
-	fmt.Fprintf(w, "worktree: %s\n", r.Worktree)
-	if r.PRURL != "" {
-		fmt.Fprintf(w, "pr:       %s\n", r.PRURL)
-	}
-	for _, a := range r.Artifacts {
-		fmt.Fprintf(w, "artifact: %-10s %s\n", a.Kind, a.Path)
-	}
-	return nil
+	result := struct {
+		TaskID string `json:"task_id"`
+		controller.Outcome
+	}{taskID, out}
+	return o.emit(result, func(w io.Writer) error {
+		fmt.Fprintf(w, "state:    %s\ncommits:  %d\nexit:     %d\n", out.State, out.Commits, out.ExitCode)
+		fmt.Fprintf(w, "branch:   %s\nworktree: %s\n", out.Branch, out.Worktree)
+		if out.PRURL != "" {
+			fmt.Fprintf(w, "pr:       %s\n", out.PRURL)
+		}
+		for _, a := range out.Artifacts {
+			fmt.Fprintf(w, "artifact: %-10s %s\n", a.Kind, a.Path)
+		}
+		return nil
+	})
 }
 
 // runRun executes a single agent task end-to-end (M3). Standalone, in-process;
@@ -449,8 +423,7 @@ func runRun(o *output, args []string) error {
 		return err
 	}
 
-	result := newRunResult(req.TaskID, out)
-	if err := o.emit(result, func(w io.Writer) error { return writeRunResult(w, result) }); err != nil {
+	if err := printRun(o, req.TaskID, out); err != nil {
 		return err
 	}
 

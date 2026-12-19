@@ -103,21 +103,21 @@ type Request struct {
 
 // Artifact is a file a run produced, ready to be indexed by the caller.
 type Artifact struct {
-	Kind string
-	Path string
+	Kind string `json:"kind"`
+	Path string `json:"path"`
 }
 
 // Outcome is the result of a run.
 type Outcome struct {
-	State     string
-	Error     string // why a Failed task failed ("" when Completed)
-	Commits   int
-	ExitCode  int
-	Branch    string
-	Worktree  string
-	OutDir    string
-	PRURL     string // set when a PR was opened (M4)
-	Artifacts []Artifact
+	State     string     `json:"state"`
+	Error     string     `json:"error,omitempty"` // why a Failed task failed ("" when Completed)
+	Commits   int        `json:"commits"`
+	ExitCode  int        `json:"exit_code"`
+	Branch    string     `json:"branch"`
+	Worktree  string     `json:"worktree"`
+	OutDir    string     `json:"-"`
+	PRURL     string     `json:"pr_url,omitempty"` // set when a PR was opened (M4)
+	Artifacts []Artifact `json:"artifacts"`
 }
 
 // artifactKinds maps a produced filename to its artifact kind, in a fixed order

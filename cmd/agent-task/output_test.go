@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"io"
 	"net"
 	"net/http"
 	"os"
@@ -380,31 +379,37 @@ func TestCommandsJSONAndHuman(t *testing.T) {
 }
 
 // TestRunResultJSONAndHuman covers the run command's output. The full
-// command needs Podman, so this drives the same emit call with a fixed
-// outcome.
+// command needs Podman, so this calls printRun, the function runRun prints
+// with, on fixed outcomes and checks the exact JSON and the readable text.
 func TestRunResultJSONAndHuman(t *testing.T) {
-	result := newRunResult("t9", controller.Outcome{
-		State: controller.StateCompleted, Commits: 2, Branch: "agent/mock/x-t9", Worktree: "/w",
-		PRURL: "https://github.com/o/r/pull/1", Artifacts: []controller.Artifact{{Kind: "summary", Path: "/w/out/summary.md"}},
-	})
-	emitResult := func(o *output) error {
-		return o.emit(result, func(w io.Writer) error { return writeRunResult(w, result) })
+	completed := controller.Outcome{
+		State: controller.StateCompleted, Commits: 2, Branch: "b", Worktree: "/w", OutDir: "/o",
+		PRURL: "https://github.com/o/r/pull/1", Artifacts: []controller.Artifact{{Kind: "summary", Path: "/p"}},
 	}
-
-	var jsonOut bytes.Buffer
-	if err := emitResult(&output{stdout: &jsonOut}); err != nil {
-		t.Fatalf("emit json: %v", err)
+	failed := controller.Outcome{State: controller.StateFailed, Error: "boom", ExitCode: 1, OutDir: "/o"}
+	cases := []struct {
+		out  controller.Outcome
+		want string
+	}{
+		{completed, `{"task_id":"t9","state":"Completed","commits":2,"exit_code":0,"branch":"b","worktree":"/w","pr_url":"https://github.com/o/r/pull/1","artifacts":[{"kind":"summary","path":"/p"}]}` + "\n"},
+		{failed, `{"task_id":"t9","state":"Failed","error":"boom","commits":0,"exit_code":1,"branch":"","worktree":"","artifacts":[]}` + "\n"},
 	}
-	if !json.Valid(jsonOut.Bytes()) || !strings.Contains(jsonOut.String(), `"pr_url":"https://github.com/o/r/pull/1"`) {
-		t.Fatalf("json = %q, want valid JSON with pr_url", jsonOut.String())
+	for _, tc := range cases {
+		var jsonOut bytes.Buffer
+		if err := printRun(&output{stdout: &jsonOut}, "t9", tc.out); err != nil {
+			t.Fatalf("print json: %v", err)
+		}
+		if jsonOut.String() != tc.want {
+			t.Fatalf("json = %q, want %q", jsonOut.String(), tc.want)
+		}
 	}
 
 	o, buf := humanOutput()
-	if err := emitResult(o); err != nil {
-		t.Fatalf("emit human: %v", err)
+	if err := printRun(o, "t9", completed); err != nil {
+		t.Fatalf("print human: %v", err)
 	}
-	if !strings.Contains(buf.String(), "pr:       https://github.com/o/r/pull/1") {
-		t.Fatalf("human = %q, want a pr: line", buf.String())
+	if !strings.Contains(buf.String(), "pr:       https://github.com/o/r/pull/1") || !strings.Contains(buf.String(), "artifact: summary    /p") {
+		t.Fatalf("human = %q, want pr: and artifact: lines", buf.String())
 	}
 }
 
