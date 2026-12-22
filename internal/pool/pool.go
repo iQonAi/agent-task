@@ -110,7 +110,7 @@ func (p *Pool) worker() {
 			return
 		case req := <-p.jobs:
 			// The select can pick a queued job even after the pool context was
-			// cancelled; never start new work then. The task row stays Created
+			// cancelled; never start new work then. The task row stays queued
 			// for the next daemon's recovery.
 			if p.ctx.Err() != nil {
 				return
@@ -124,8 +124,8 @@ func (p *Pool) worker() {
 // task cancelled while still queued (tombstoned) is skipped, never run.
 func (p *Pool) execute(req controller.Request) {
 	// The task context is detached from the pool context and cancelled by
-	// explicit cause only — Cancel uses ErrUserCancel (-> Cancelled), a pool
-	// shutdown fires ErrShutdown via AfterFunc (-> Failed). Whichever cancels
+	// explicit cause only — Cancel uses ErrUserCancel (-> cancelled), a pool
+	// shutdown fires ErrShutdown via AfterFunc (-> failed). Whichever cancels
 	// first sets the cause the recording reads via context.Cause.
 	taskCtx, cancel := context.WithCancelCause(context.Background())
 
@@ -157,7 +157,7 @@ func (p *Pool) execute(req controller.Request) {
 // still in the queue is tombstoned so the worker skips it (a mark always wins
 // the Submit->pickup race: both sides act under mu). found is false for an
 // unknown task; queued is true when the task was skipped before it ever ran,
-// so the caller records the Created->Cancelled transition itself.
+// so the caller records the queued->cancelled transition itself.
 func (p *Pool) Cancel(taskID string) (found, queued bool) {
 	p.mu.Lock()
 	if cancel, ok := p.cancels[taskID]; ok {

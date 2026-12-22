@@ -722,20 +722,10 @@ cat > ~/.claude-token      # paste, Enter, Ctrl-D
 
 ### Running a task
 
-Standalone, in-process (`agent-task run`). The container runs as `agentbox`, so
-scratch dirs are made agentbox-accessible; `--podman` injects the cross-user
-wrapper; `--data-dir`/`--work-dir` are operator-writable paths (the daemon uses
-its `StateDirectory` in M5).
-
-```bash
-/tmp/agent-task run \
-  --agent claude --auth subscription \
-  --repo-url file:///tmp/m3-testrepo --default-branch main \
-  --task "Add a subtract(a, b) function to src/hello.py that returns a - b." \
-  --podman "sudo -u agentbox /usr/local/sbin/agentbox-podman" \
-  --data-dir /tmp/m3-data --work-dir /tmp/m3-work \
-  --model-token-file ~/.claude-token
-```
+M3 ran this check with a standalone, in-process `agent-task run`. That mode
+has been removed: `agent-task run` now queues the task on the daemon. To repeat
+the check, run the task through the daemon as shown in "Running / observing
+tasks" under M5.
 
 ### Two findings that only surfaced on the real VM
 
@@ -793,24 +783,16 @@ issue. The repo-scoped machine-user token is used **only** host-side in the
 The push, PR, issue fetch, and the private-repo mirror clone all use the same
 repo-scoped `iQonAi-Bot` token. It is passed to `gh` via `GH_TOKEN` (not argv)
 and to `git` via a one-shot credential helper (token in the environment, never
-in `.git/config`). M4's standalone run reads it from a file; the daemon wires
-`LoadCredential` in M5.
-
-```bash
-# make the root-owned machine-user token readable for a standalone run:
-sudo install -m 600 -o qdrtech /etc/agent-task/credentials/gh-token-agent-task /tmp/gh-token
-```
+in `.git/config`). M4's standalone run read it from a file; that mode has been
+removed, and the daemon reads it through `LoadCredential` (M5).
 
 ### Running an issue → PR
 
+M4 ran this with the standalone, in-process `agent-task run`, which has been
+removed. Run an issue through the daemon instead:
+
 ```bash
-/tmp/agent-task run \
-  --repo agent-task --issue 27 \
-  --agent claude --auth subscription \
-  --podman "sudo -u agentbox /usr/local/sbin/agentbox-podman" \
-  --data-dir /tmp/m4-data --work-dir /tmp/m4-work \
-  --model-token-file ~/.claude-token \
-  --github-token-file /tmp/gh-token
+agent-task run --repo agent-task --agent claude --issue 27
 ```
 
 ### Two findings from the live run
@@ -897,14 +879,24 @@ tasks. This is the first milestone the box can develop itself.
 ### Running / observing tasks
 
 ```bash
-agent-task submit --repo agent-task --agent claude --task "…"   # → task id
-agent-task submit --repo agent-task --agent claude --issue N    # issue → prompt
-agent-task ls                                               # recent tasks + state
-agent-task status <id>                                      # state + full audit trail
-agent-task cancel <id>                                      # stop a running task
+agent-task run --repo agent-task --agent claude --task "…"   # → the queued task
+agent-task run --repo agent-task --agent claude --issue N    # issue → prompt
+agent-task ls                                            # recent tasks + state
+agent-task status <id>                                   # state + failure reason
+agent-task events <id>                                   # full audit trail
+agent-task cancel <id>                                   # stop a queued or running task
 ```
 
+Task states: `queued`, `running`, then one of `succeeded`, `failed`,
+`cancelled` or `timed_out`. Older databases are migrated on daemon start
+(`Created` → `queued`, `Completed` → `succeeded`, and a `Failed` task that hit
+the deadline → `timed_out`).
+
 ### Validation (all confirmed live)
+
+The dated results here and under M3 use the commands and states of their time;
+since then `submit` became `run`, the audit trail moved from `status` to
+`events`, and the states were renamed as listed above.
 
 - **End-to-end:** a `submit` ran `Created→Running`→ phases (sync, worktree,
   export, run agent, apply bundle) → `pushed branch` → `Opened PR` → `Completed`,

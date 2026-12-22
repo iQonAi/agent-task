@@ -1,11 +1,13 @@
 package store
 
 import (
+	"database/sql"
+	"errors"
 	"path/filepath"
 	"testing"
 )
 
-// A fresh Open should create the schema and record exactly one migration.
+// A fresh Open should create the schema and record every migration once.
 func TestOpenMigrates(t *testing.T) {
 	s, err := Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
@@ -26,8 +28,8 @@ func TestOpenMigrates(t *testing.T) {
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&count); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
-	if count != 1 {
-		t.Errorf("schema_migrations = %d, want 1", count)
+	if count != 2 {
+		t.Errorf("schema_migrations = %d, want 2", count)
 	}
 }
 
@@ -69,8 +71,8 @@ func TestMigrateIdempotent(t *testing.T) {
 	if err := s2.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&count); err != nil {
 		t.Fatalf("count: %v", err)
 	}
-	if count != 1 {
-		t.Errorf("after reopen migrations = %d, want 1", count)
+	if count != 2 {
+		t.Errorf("after reopen migrations = %d, want 2", count)
 	}
 }
 
@@ -212,7 +214,7 @@ func TestCreateAndListTask(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
-	if len(tasks) != 1 || tasks[0].ID != "task-1" || tasks[0].State != StateCreated {
+	if len(tasks) != 1 || tasks[0].ID != "task-1" || tasks[0].State != StateQueued {
 		t.Fatalf("got %+v", tasks)
 	}
 }
@@ -247,7 +249,7 @@ func TestSetTaskBranchWorktree(t *testing.T) {
 	if err := s.SetTaskBranchWorktree("task-1", "agent/claude/x-abc", "/wt/task-1"); err != nil {
 		t.Fatalf("set branch/worktree: %v", err)
 	}
-	if err := s.UpdateTaskState("task-1", StateFailed); err != nil {
+	if err := s.UpdateTaskState("task-1", StateFailed, ""); err != nil {
 		t.Fatalf("state: %v", err)
 	}
 
@@ -276,17 +278,17 @@ func TestSweepableTasksOnlyTerminalWithWorktree(t *testing.T) {
 		if err := s.CreateTask(NewTask{ID: id, RepoID: repoID, Source: "manual", Branch: "b-" + id, HostWorktree: worktree}); err != nil {
 			t.Fatalf("create %s: %v", id, err)
 		}
-		if state != StateCreated {
-			if err := s.UpdateTaskState(id, state); err != nil {
+		if state != StateQueued {
+			if err := s.UpdateTaskState(id, state, ""); err != nil {
 				t.Fatalf("state %s: %v", id, err)
 			}
 		}
 	}
 
-	mk("done", StateCompleted, "/wt/done")  // sweepable
+	mk("done", StateSucceeded, "/wt/done")  // sweepable
 	mk("failed", StateFailed, "/wt/failed") // sweepable
 	mk("running", StateRunning, "/wt/run")  // live: skip
-	mk("nowt", StateCompleted, "")          // terminal but no worktree: skip
+	mk("nowt", StateSucceeded, "")          // terminal but no worktree: skip
 
 	got, err := s.SweepableTasks()
 	if err != nil {
@@ -310,7 +312,7 @@ func TestUpdateTaskStateUnknown(t *testing.T) {
 		t.Fatalf("open: %v", err)
 	}
 	defer s.Close()
-	if err := s.UpdateTaskState("nope", StateFailed); err == nil {
+	if err := s.UpdateTaskState("nope", StateFailed, ""); err == nil {
 		t.Fatal("expected an error for unknown task, got nil")
 	}
 }
@@ -417,5 +419,110 @@ func TestEvents(t *testing.T) {
 	// FK: an event for an unknown task must be rejected (foreign_keys on).
 	if err := s.InsertEvent("nope", EventState, "x"); err == nil {
 		t.Fatal("expected FK violation for unknown task, got nil")
+	}
+}
+
+// TestGetTaskAndFailureReason covers GetTask on a known and an unknown id,
+// and a failure reason that UpdateTaskState sets and clears.
+func TestGetTaskAndFailureReason(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer s.Close()
+	repoID := seedRepo(t, s)
+	if err := s.CreateTask(NewTask{ID: "task-1", RepoID: repoID, Source: "task"}); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	got, err := s.GetTask("task-1")
+	if err != nil || got.State != StateQueued || got.FailureReason != "" {
+		t.Fatalf("get = (%+v, %v), want a queued task with no reason", got, err)
+	}
+	if err := s.UpdateTaskState("task-1", StateFailed, "task queue full"); err != nil {
+		t.Fatalf("fail: %v", err)
+	}
+	if got, _ := s.GetTask("task-1"); got.State != StateFailed || got.FailureReason != "task queue full" {
+		t.Fatalf("after fail = %+v, want failed with the reason", got)
+	}
+	if err := s.UpdateTaskState("task-1", StateRunning, ""); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if got, _ := s.GetTask("task-1"); got.FailureReason != "" {
+		t.Fatalf("after running = %+v, want the reason cleared", got)
+	}
+	if _, err := s.GetTask("nope"); !errors.Is(err, ErrTaskNotFound) {
+		t.Fatalf("get unknown: err = %v, want ErrTaskNotFound", err)
+	}
+}
+
+// TestMigrateOldTaskStates opens a database made by the first migration with
+// a task in each old state and checks each one moves to its new state. A
+// failed task whose last state event says timeout becomes timed_out, and a
+// failed or cancelled task gets the reason from its last state event.
+func TestMigrateOldTaskStates(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "old.db")
+	db, err := sql.Open("sqlite", "file:"+dbPath)
+	if err != nil {
+		t.Fatalf("open raw: %v", err)
+	}
+	script, err := migrationsFS.ReadFile("migrations/0001_init.sql")
+	if err != nil {
+		t.Fatalf("read 0001: %v", err)
+	}
+	for _, q := range []string{
+		`CREATE TABLE schema_migrations (version TEXT PRIMARY KEY, applied_at TIMESTAMP NOT NULL)`,
+		string(script),
+		`INSERT INTO schema_migrations VALUES ('migrations/0001_init.sql', datetime('now'))`,
+		`INSERT INTO repos (id, name, github_owner, github_repo, default_branch, token_ref) VALUES (1, 'r', 'o', 'r', 'main', 't')`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatalf("seed old schema: %v", err)
+		}
+	}
+	old := map[string]string{
+		"created": "Created", "running": "Running", "completed": "Completed",
+		"failed": "Failed", "timeout": "Failed", "cancelled": "Cancelled",
+	}
+	for id, state := range old {
+		if _, err := db.Exec(`INSERT INTO tasks (id, repo_id, source, state, created_at) VALUES (?, 1, 'task', ?, datetime('now'))`, id, state); err != nil {
+			t.Fatalf("seed task %s: %v", id, err)
+		}
+	}
+	for _, e := range []struct{ id, typ, msg string }{
+		{"failed", "state", "Created->Running"},
+		{"failed", "state", "->Failed: agent exited 1"},
+		{"failed", "phase", "sync repo"},
+		{"timeout", "state", "->Failed: timeout"},
+		{"cancelled", "state", "Created->Cancelled: cancelled before start"},
+	} {
+		if _, err := db.Exec(`INSERT INTO task_events (task_id, ts, type, message) VALUES (?, datetime('now'), ?, ?)`, e.id, e.typ, e.msg); err != nil {
+			t.Fatalf("seed event: %v", err)
+		}
+	}
+	db.Close()
+
+	s, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("open with migration: %v", err)
+	}
+	defer s.Close()
+	want := map[string]string{
+		"created": StateQueued, "running": StateRunning, "completed": StateSucceeded,
+		"failed": StateFailed, "timeout": StateTimedOut, "cancelled": StateCancelled,
+	}
+	for id, state := range want {
+		got, err := s.GetTask(id)
+		if err != nil || got.State != state {
+			t.Errorf("%s: (%+v, %v), want state %s", id, got, err, state)
+		}
+	}
+	reasons := map[string]string{
+		"failed": "agent exited 1", "timeout": "timeout", "cancelled": "cancelled before start", "completed": "",
+	}
+	for id, reason := range reasons {
+		if got, _ := s.GetTask(id); got.FailureReason != reason {
+			t.Errorf("%s: reason = %q, want %q", id, got.FailureReason, reason)
+		}
 	}
 }

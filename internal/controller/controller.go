@@ -22,17 +22,10 @@ import (
 	"github.com/iQonAi/agent-task/internal/store"
 )
 
-// Terminal states (D9).
-const (
-	StateCompleted = "Completed"
-	StateFailed    = "Failed"
-	StateCancelled = "Cancelled"
-)
-
 const ReasonTimeout = "timeout"
 
 // Cancel causes: attached via context.WithCancelCause so recording can tell an
-// operator cancel (-> Cancelled) from a daemon shutdown (-> Failed, matching
+// operator cancel (-> cancelled) from a daemon shutdown (-> failed, matching
 // the recovery wording). Defined here — not in pool — because pool already
 // imports controller and both packages need them.
 var (
@@ -41,27 +34,26 @@ var (
 )
 
 // ContextOutcome maps a done task context to its terminal state and reason
-// (§7.4): timeout -> Failed "timeout"; daemon shutdown -> Failed with the
-// recovery wording; any other cancel -> Cancelled "cancelled". ok is false
+// (§7.4): timeout -> timed_out "timeout"; daemon shutdown -> failed with the
+// recovery wording; any other cancel -> cancelled "cancelled". ok is false
 // while the context is still live.
 func ContextOutcome(ctx context.Context) (state, reason string, ok bool) {
 	switch {
 	case ctx.Err() == nil:
 		return "", "", false
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		return StateFailed, ReasonTimeout, true
+		return store.StateTimedOut, ReasonTimeout, true
 	case errors.Is(context.Cause(ctx), ErrShutdown):
-		return StateFailed, "interrupted by daemon shutdown", true
+		return store.StateFailed, "interrupted by daemon shutdown", true
 	default:
-		return StateCancelled, "cancelled", true
+		return store.StateCancelled, "cancelled", true
 	}
 }
 
 // Recorder persists lifecycle state, audit events, artifacts, and the PR URL.
-// *store.Store satisfies it; nil disables recording (the standalone --local path
-// records after the run).
+// *store.Store satisfies it; nil disables recording.
 type Recorder interface {
-	UpdateTaskState(id, state string) error
+	UpdateTaskState(id, state, reason string) error
 	InsertEvent(taskID, eventType, message string) error
 	InsertArtifact(taskID, kind, path string) error
 	SetTaskPRURL(id, url string) error
@@ -112,7 +104,7 @@ type Artifact struct {
 // Outcome is the result of a run.
 type Outcome struct {
 	State     string     `json:"state"`
-	Error     string     `json:"failure_reason,omitempty"` // why a Failed task failed ("" when Completed)
+	Error     string     `json:"failure_reason,omitempty"` // why the task did not succeed ("" when succeeded)
 	Commits   int        `json:"commits"`
 	ExitCode  int        `json:"exit_code"`
 	Branch    string     `json:"branch"`
@@ -133,15 +125,15 @@ var artifactKinds = []struct{ name, kind string }{
 
 // Run executes the task. It returns an Outcome (with a terminal State) on a
 // completed pipeline; it returns an error only when the pipeline itself could
-// not run (a failing agent is a Failed Outcome, not an error).
+// not run (a failing agent is a failed Outcome, not an error).
 func Run(ctx context.Context, deps Deps, req Request) (out Outcome, err error) {
 	if req.Agent == nil {
 		return Outcome{}, fmt.Errorf("no agent specified")
 	}
 
-	// Enter Running and record once up-front.
-	deps.setState(req.TaskID, store.StateRunning)
-	deps.event(req.TaskID, store.EventState, "Created->Running")
+	// Enter running and record once up-front.
+	deps.setState(req.TaskID, store.StateRunning, "")
+	deps.event(req.TaskID, store.EventState, "queued->running")
 
 	// Record everything terminal exactly once, at whichever return fires — the
 	// returned Outcome becomes `out`. Only when the pipeline completed (err ==
@@ -154,7 +146,7 @@ func Run(ctx context.Context, deps Deps, req Request) (out Outcome, err error) {
 		if out.PRURL != "" && deps.Recorder != nil {
 			_ = deps.Recorder.SetTaskPRURL(req.TaskID, out.PRURL)
 		}
-		deps.setState(req.TaskID, out.State)
+		deps.setState(req.TaskID, out.State, out.Error)
 		msg := "->" + out.State
 		if out.Error != "" {
 			msg += ": " + out.Error
@@ -276,8 +268,8 @@ func Run(ctx context.Context, deps Deps, req Request) (out Outcome, err error) {
 	res, err := deps.Runner.Run(runCtx, spec)
 	if err != nil {
 		// The runner error may be the run context ending. Map the context cause
-		// to the terminal state (§7.4): timeout is Failed (D9), a cancel is
-		// Cancelled, a daemon shutdown is Failed. All fire the same cancel path.
+		// to the terminal state (§7.4): timeout is timed_out, a cancel is
+		// cancelled, a daemon shutdown is failed. All fire the same cancel path.
 		if state, reason, ok := ContextOutcome(runCtx); ok {
 			return Outcome{
 				State: state, Error: reason,
@@ -305,7 +297,7 @@ func Run(ctx context.Context, deps Deps, req Request) (out Outcome, err error) {
 		if !fi.Mode().IsRegular() {
 			// podman cp preserves symlinks, so a hostile agent could point
 			// changes.bundle at an arbitrary host path; never follow it.
-			out.State = StateFailed
+			out.State = store.StateFailed
 			out.Error = "rejected non-regular artifact changes.bundle"
 			return out, nil
 		}
@@ -315,21 +307,21 @@ func Run(ctx context.Context, deps Deps, req Request) (out Outcome, err error) {
 		applied, applyErr := deps.Repo.ApplyBundle(ctx, wt.Path, bundlePath)
 		if applyErr != nil {
 			// An unappliable bundle is a task failure, not a pipeline error —
-			// unless the task context ended (a cancel mid-apply is Cancelled).
+			// unless the task context ended (a cancel mid-apply is cancelled).
 			return failedOutcome(ctx, out, applyErr.Error()), nil
 		}
 		out.Commits = applied.Commits
 	}
 
-	// 8. Terminal outcome (D9): Completed iff the agent exited 0 AND ≥1 commit.
+	// 8. Terminal outcome (D9): succeeded iff the agent exited 0 AND ≥1 commit.
 	if res.ExitCode != 0 || out.Commits < 1 {
-		out.State = StateFailed
+		out.State = store.StateFailed
 		return out, nil
 	}
-	out.State = StateCompleted
+	out.State = store.StateSucceeded
 
-	// 9. Publish (Completed only): push the branch and open a PR (§9.3). A
-	// publish failure downgrades the task to Failed with the reason; the commits
+	// 9. Publish (succeeded only): push the branch and open a PR (§9.3). A
+	// publish failure downgrades the task to failed with the reason; the commits
 	// remain on the local feature branch for inspection.
 	if gh != nil {
 		if err := gh.Push(ctx, wt.Path, branch); err != nil {
@@ -358,11 +350,11 @@ func Run(ctx context.Context, deps Deps, req Request) (out Outcome, err error) {
 	return out, nil
 }
 
-// failedOutcome marks out Failed with reason — unless the task context ended,
+// failedOutcome marks out failed with reason — unless the task context ended,
 // in which case the context's terminal state wins (cancel anywhere is
-// Cancelled, timeout anywhere is Failed "timeout"; §7.4).
+// cancelled, timeout anywhere is timed_out; §7.4).
 func failedOutcome(ctx context.Context, out Outcome, reason string) Outcome {
-	out.State, out.Error = StateFailed, reason
+	out.State, out.Error = store.StateFailed, reason
 	if state, r, ok := ContextOutcome(ctx); ok {
 		out.State, out.Error = state, r
 	}
@@ -405,9 +397,9 @@ func (d Deps) event(taskID, typ, msg string) {
 	}
 }
 
-func (d Deps) setState(taskID, state string) {
+func (d Deps) setState(taskID, state, reason string) {
 	if d.Recorder != nil {
-		_ = d.Recorder.UpdateTaskState(taskID, state)
+		_ = d.Recorder.UpdateTaskState(taskID, state, reason)
 	}
 }
 

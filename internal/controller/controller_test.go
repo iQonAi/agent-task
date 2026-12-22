@@ -82,8 +82,8 @@ func TestRunCompletesAndAppliesCommits(t *testing.T) {
 	if err != nil {
 		t.Fatalf("run: %v", err)
 	}
-	if out.State != StateCompleted {
-		t.Errorf("state = %q, want Completed", out.State)
+	if out.State != store.StateSucceeded {
+		t.Errorf("state = %q, want succeeded", out.State)
 	}
 	if out.Commits != 1 {
 		t.Errorf("commits = %d, want 1", out.Commits)
@@ -106,9 +106,9 @@ func (blockedRunner) Run(ctx context.Context, spec runner.Spec) (runner.Result, 
 	return runner.Result{}, ctx.Err()
 }
 
-// A run that hits the wall-clock timeout is a Failed task (D9), not a
+// A run that hits the wall-clock timeout is a timed_out task, not a
 // pipeline error.
-func TestRunTimeoutIsFailed(t *testing.T) {
+func TestRunTimeoutIsTimedOut(t *testing.T) {
 	origin := initOrigin(t)
 	out, err := Run(context.Background(),
 		Deps{Repo: repo.NewManager(t.TempDir()), Runner: blockedRunner{}, Image: "x"},
@@ -122,8 +122,8 @@ func TestRunTimeoutIsFailed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("run: %v (a timeout must not be a pipeline error)", err)
 	}
-	if out.State != StateFailed {
-		t.Errorf("state = %q, want Failed", out.State)
+	if out.State != store.StateTimedOut {
+		t.Errorf("state = %q, want timed_out", out.State)
 	}
 	if out.Error != "timeout" {
 		t.Errorf("error = %q, want %q", out.Error, "timeout")
@@ -157,8 +157,8 @@ func TestRunApplyFailureSurfacesError(t *testing.T) {
 	if err != nil {
 		t.Fatalf("run: %v", err)
 	}
-	if out.State != StateFailed {
-		t.Errorf("state = %q, want Failed", out.State)
+	if out.State != store.StateFailed {
+		t.Errorf("state = %q, want failed", out.State)
 	}
 	if !strings.Contains(out.Error, "bundle") {
 		t.Errorf("error = %q, want the apply error text", out.Error)
@@ -200,8 +200,8 @@ func TestRunRejectsSymlinkArtifacts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("run: %v", err)
 	}
-	if out.State != StateFailed {
-		t.Errorf("state = %q, want Failed", out.State)
+	if out.State != store.StateFailed {
+		t.Errorf("state = %q, want failed", out.State)
 	}
 	if !strings.Contains(out.Error, "non-regular") {
 		t.Errorf("error = %q, want a non-regular-artifact rejection", out.Error)
@@ -228,8 +228,8 @@ func TestRunFailsOnNonzeroAgent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("run: %v", err)
 	}
-	if out.State != StateFailed {
-		t.Errorf("state = %q, want Failed", out.State)
+	if out.State != store.StateFailed {
+		t.Errorf("state = %q, want failed", out.State)
 	}
 }
 
@@ -266,8 +266,8 @@ func TestGitHubTokenNeverReachesRunner(t *testing.T) {
 		t.Fatal("GitHub token leaked into the runner Spec")
 	}
 	// No commits (no bundle) → Failed → publish never attempted.
-	if out.State != StateFailed {
-		t.Errorf("state = %q, want Failed", out.State)
+	if out.State != store.StateFailed {
+		t.Errorf("state = %q, want failed", out.State)
 	}
 }
 
@@ -337,8 +337,8 @@ func TestRunRecordsStateAndPhaseEvents(t *testing.T) {
 	if err != nil {
 		t.Fatalf("run: %v", err)
 	}
-	if out.State != StateCompleted {
-		t.Fatalf("state = %q, want Completed", out.State)
+	if out.State != store.StateSucceeded {
+		t.Fatalf("state = %q, want succeeded", out.State)
 	}
 
 	events, err := st.ListEvents("task-ev")
@@ -350,12 +350,12 @@ func TestRunRecordsStateAndPhaseEvents(t *testing.T) {
 	if len(events) < 3 {
 		t.Fatalf("got %d events, want state+phase trail", len(events))
 	}
-	if events[0].Type != store.EventState || events[0].Message != "Created->Running" {
-		t.Errorf("first event = %+v, want Created->Running", events[0])
+	if events[0].Type != store.EventState || events[0].Message != "queued->running" {
+		t.Errorf("first event = %+v, want queued->running", events[0])
 	}
 	last := events[len(events)-1]
-	if last.Type != store.EventState || last.Message != "->Completed" {
-		t.Errorf("last event = %+v, want -> Completed", last)
+	if last.Type != store.EventState || last.Message != "->succeeded" {
+		t.Errorf("last event = %+v, want ->succeeded", last)
 	}
 	// The security trail is honest (§12): launch attempt, launch, teardown,
 	// and bundle extraction are all recorded.
@@ -374,8 +374,8 @@ func TestRunRecordsStateAndPhaseEvents(t *testing.T) {
 
 	// The store's persisted state matches the outcome
 	tasks, _ := st.ListTasks()
-	if tasks[0].State != StateCompleted {
-		t.Errorf("persisted state = %q, want Completed", tasks[0].State)
+	if tasks[0].State != store.StateSucceeded {
+		t.Errorf("persisted state = %q, want succeeded", tasks[0].State)
 	}
 
 	// Branch + worktree were persisted mid-run (via the Recorder), so the
@@ -396,8 +396,8 @@ func TestRunRecordsStateAndPhaseEvents(t *testing.T) {
 }
 
 // ContextOutcome maps context causes to terminal states (§7.4): timeout ->
-// Failed, shutdown -> Failed with the recovery wording, user/plain cancel ->
-// Cancelled, live context -> not ok.
+// timed_out, shutdown -> failed with the recovery wording, user/plain cancel ->
+// cancelled, live context -> not ok.
 func TestContextOutcome(t *testing.T) {
 	live := context.Background()
 	if _, _, ok := ContextOutcome(live); ok {
@@ -407,26 +407,26 @@ func TestContextOutcome(t *testing.T) {
 	timedOut, cancelT := context.WithTimeout(context.Background(), time.Nanosecond)
 	defer cancelT()
 	<-timedOut.Done()
-	if s, r, ok := ContextOutcome(timedOut); !ok || s != StateFailed || r != "timeout" {
-		t.Errorf("timeout = (%q, %q, %v), want (Failed, timeout, true)", s, r, ok)
+	if s, r, ok := ContextOutcome(timedOut); !ok || s != store.StateTimedOut || r != "timeout" {
+		t.Errorf("timeout = (%q, %q, %v), want (timed_out, timeout, true)", s, r, ok)
 	}
 
 	shut, cancelS := context.WithCancelCause(context.Background())
 	cancelS(ErrShutdown)
-	if s, r, ok := ContextOutcome(shut); !ok || s != StateFailed || r != "interrupted by daemon shutdown" {
-		t.Errorf("shutdown = (%q, %q, %v), want (Failed, interrupted..., true)", s, r, ok)
+	if s, r, ok := ContextOutcome(shut); !ok || s != store.StateFailed || r != "interrupted by daemon shutdown" {
+		t.Errorf("shutdown = (%q, %q, %v), want (failed, interrupted..., true)", s, r, ok)
 	}
 
 	userC, cancelU := context.WithCancelCause(context.Background())
 	cancelU(ErrUserCancel)
-	if s, r, ok := ContextOutcome(userC); !ok || s != StateCancelled || r != "cancelled" {
-		t.Errorf("user cancel = (%q, %q, %v), want (Cancelled, cancelled, true)", s, r, ok)
+	if s, r, ok := ContextOutcome(userC); !ok || s != store.StateCancelled || r != "cancelled" {
+		t.Errorf("user cancel = (%q, %q, %v), want (cancelled, cancelled, true)", s, r, ok)
 	}
 
 	plain, cancelP := context.WithCancel(context.Background())
 	cancelP()
-	if s, _, ok := ContextOutcome(plain); !ok || s != StateCancelled {
-		t.Errorf("plain cancel state = %q, want Cancelled", s)
+	if s, _, ok := ContextOutcome(plain); !ok || s != store.StateCancelled {
+		t.Errorf("plain cancel state = %q, want cancelled", s)
 	}
 }
 
@@ -454,8 +454,8 @@ func TestRunCancelledIsCancelled(t *testing.T) {
 	if err != nil {
 		t.Fatalf("run: %v", err)
 	}
-	if out.State != StateCancelled {
-		t.Errorf("state = %q, want Cancelled", out.State)
+	if out.State != store.StateCancelled {
+		t.Errorf("state = %q, want cancelled", out.State)
 	}
 	if out.Error != "cancelled" {
 		t.Errorf("error = %q, want cancelled", out.Error)
