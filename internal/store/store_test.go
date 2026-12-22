@@ -458,7 +458,8 @@ func TestGetTaskAndFailureReason(t *testing.T) {
 
 // TestMigrateOldTaskStates opens a database made by the first migration with
 // a task in each old state and checks each one moves to its new state. A
-// failed task whose last state event says timeout becomes timed_out.
+// failed task whose last state event says timeout becomes timed_out, and a
+// failed or cancelled task gets the reason from its last state event.
 func TestMigrateOldTaskStates(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "old.db")
 	db, err := sql.Open("sqlite", "file:"+dbPath)
@@ -488,11 +489,14 @@ func TestMigrateOldTaskStates(t *testing.T) {
 			t.Fatalf("seed task %s: %v", id, err)
 		}
 	}
-	for _, e := range []struct{ id, msg string }{
-		{"failed", "->Failed: agent exited 1"},
-		{"timeout", "->Failed: timeout"},
+	for _, e := range []struct{ id, typ, msg string }{
+		{"failed", "state", "Created->Running"},
+		{"failed", "state", "->Failed: agent exited 1"},
+		{"failed", "phase", "sync repo"},
+		{"timeout", "state", "->Failed: timeout"},
+		{"cancelled", "state", "Created->Cancelled: cancelled before start"},
 	} {
-		if _, err := db.Exec(`INSERT INTO task_events (task_id, ts, type, message) VALUES (?, datetime('now'), 'state', ?)`, e.id, e.msg); err != nil {
+		if _, err := db.Exec(`INSERT INTO task_events (task_id, ts, type, message) VALUES (?, datetime('now'), ?, ?)`, e.id, e.typ, e.msg); err != nil {
 			t.Fatalf("seed event: %v", err)
 		}
 	}
@@ -513,7 +517,12 @@ func TestMigrateOldTaskStates(t *testing.T) {
 			t.Errorf("%s: (%+v, %v), want state %s", id, got, err, state)
 		}
 	}
-	if got, _ := s.GetTask("timeout"); got.FailureReason != "timeout" {
-		t.Errorf("timed out task reason = %q, want timeout", got.FailureReason)
+	reasons := map[string]string{
+		"failed": "agent exited 1", "timeout": "timeout", "cancelled": "cancelled before start", "completed": "",
+	}
+	for id, reason := range reasons {
+		if got, _ := s.GetTask(id); got.FailureReason != reason {
+			t.Errorf("%s: reason = %q, want %q", id, got.FailureReason, reason)
+		}
 	}
 }

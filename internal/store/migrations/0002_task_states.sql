@@ -2,6 +2,18 @@
 
 ALTER TABLE tasks RENAME COLUMN error TO failure_reason;
 
+UPDATE tasks SET failure_reason = (
+  SELECT CASE
+    WHEN instr(e.message, '->Failed: ') > 0 THEN substr(e.message, instr(e.message, '->Failed: ') + length('->Failed: '))
+    WHEN instr(e.message, '->Cancelled: ') > 0 THEN substr(e.message, instr(e.message, '->Cancelled: ') + length('->Cancelled: '))
+  END
+  FROM task_events e
+  WHERE e.task_id = tasks.id AND e.type = 'state'
+  ORDER BY e.id DESC
+  LIMIT 1
+)
+WHERE state IN ('Failed', 'Cancelled');
+
 UPDATE tasks SET state = 'timed_out', failure_reason = 'timeout'
 WHERE state = 'Failed'
   AND EXISTS (
