@@ -743,7 +743,7 @@ tasks" under M5.
 
 ### Validation (confirmed)
 
-- **Mock agent** (`--agent mock`, no token): `succeeded`, 1 commit on the
+- **Mock agent** (`--agent mock`, no token): `Completed`, 1 commit on the
   feature branch — proves the whole container pipeline (copy-in as agentbox,
   commit inside, bundle out, apply) cross-user.
 - **Claude, subscription auth:** the agent added `subtract(a, b)` to
@@ -830,7 +830,7 @@ issue were closed afterward.
 
 ## M5 lifecycle, concurrency, cancel, recovery (issue #13)
 
-Confirmed on the VM (verified 2026-08-07). The daemon now drives tasks: `run`
+Confirmed on the VM (verified 2026-08-07). The daemon now drives tasks: `submit`
 queues, a worker pool runs them (cap = 2), the full state machine + audit
 trail is recorded, `cancel` stops a run, and a restart recovers interrupted
 tasks. This is the first milestone the box can develop itself.
@@ -873,7 +873,7 @@ tasks. This is the first milestone the box can develop itself.
   worktree as its working directory. (`gh issue view`/`comment` are API-only and
   cwd-independent.)
 - Also fixed: a pipeline error from the controller was discarded by the pool,
-  leaving a task stuck in `running`. The daemon now records it as `failed` with
+  leaving a task stuck in `Running`. The daemon now records it as `Failed` with
   the reason and logs it — otherwise a failure is invisible.
 
 ### Running / observing tasks
@@ -894,16 +894,19 @@ the deadline → `timed_out`).
 
 ### Validation (all confirmed live)
 
-- **End-to-end:** a queued task ran `queued→running`→ phases (sync, worktree,
-  export, run agent, apply bundle) → `pushed branch` → `Opened PR` → `succeeded`,
-  opening a real PR as `iQonAi-Bot`. The audit trail is visible via `events`.
-- **Concurrency cap:** three submissions → `ls` showed exactly **2 running
-  + 1 queued**; the third started only when a slot freed.
+The dated results here and under M3 use the commands and states of their time;
+since then `submit` became `run`, the audit trail moved from `status` to
+`events`, and the states were renamed as listed above.
+
+- **End-to-end:** a `submit` ran `Created→Running`→ phases (sync, worktree,
+  export, run agent, apply bundle) → `pushed branch` → `Opened PR` → `Completed`,
+  opening a real PR as `iQonAi-Bot`. The audit trail is visible via `status`.
+- **Concurrency cap:** three submissions → `ls` showed exactly **2 Running
+  + 1 Created** (queued); the third started only when a slot freed.
 - **Cancel:** `cancel` mid-run stopped the container and ended the task
-  `cancelled` (`context.Canceled`, distinct from a timeout, which ends
-  `timed_out`).
+  `Cancelled` (`context.Canceled`, distinct from the timeout's `Failed`).
 - **Restart recovery:** a task interrupted by `systemctl restart` was marked
-  `failed` ("interrupted by daemon restart") on the next start, and its worktree
+  `Failed` ("interrupted by daemon restart") on the next start, and its worktree
   swept.
 
 Live-test PRs/branches were closed and deleted afterward.
