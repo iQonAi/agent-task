@@ -2,29 +2,44 @@ package store
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 )
 
-// Task is a row in the tasks table. M0 only reads; task creation lands in M1
-// so we select just the always-present columns for now.
+// Task is a row in the tasks table, as the API returns it. FailureReason
+// says why a task ended failed, cancelled or timed out.
 type Task struct {
-	ID        string    `json:"id"`
-	RepoID    int64     `json:"repo_id"`
-	Source    string    `json:"source"`
-	State     string    `json:"state"`
-	CreatedAt time.Time `json:"created_at"`
+	ID            string    `json:"id"`
+	RepoID        int64     `json:"repo_id"`
+	Source        string    `json:"source"`
+	State         string    `json:"state"`
+	FailureReason string    `json:"failure_reason,omitempty"`
+	CreatedAt     time.Time `json:"created_at"`
 }
 
-// Task states, stored verbatim as in the design ("0002", verbatim)
-// Created and Running are live; the rest are terminal.
+// Task states. Queued and running are live; the rest are final.
 const (
-	StateCreated   = "Created"
-	StateRunning   = "Running"
-	StateCompleted = "Completed"
-	StateFailed    = "Failed"
-	StateCancelled = "Cancelled"
+	StateQueued    = "queued"
+	StateRunning   = "running"
+	StateSucceeded = "succeeded"
+	StateFailed    = "failed"
+	StateCancelled = "cancelled"
+	StateTimedOut  = "timed_out"
 )
+
+// ErrTaskNotFound is returned when no task has the given id.
+var ErrTaskNotFound = errors.New("task not found")
+
+// Terminal reports whether state is a final state, one a task never leaves.
+func Terminal(state string) bool {
+	switch state {
+	case StateSucceeded, StateFailed, StateCancelled, StateTimedOut:
+		return true
+	default:
+		return false
+	}
+}
 
 // NewTask is the input for creating a task, Nullable lifecycle columns
 // (exit_code, pr_url, ...) are filled in later as the task progresses.
@@ -37,13 +52,13 @@ type NewTask struct {
 	HostWorktree string
 }
 
-// CreateTask inserts a task in the Created state.
+// CreateTask inserts a task in the queued state.
 func (s *Store) CreateTask(t NewTask) error {
 	_, err := s.db.Exec(
 		`
 			INSERT INTO tasks (id, repo_id, source, agent, branch, host_worktree, state, created_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		t.ID, t.RepoID, t.Source, t.Agent, t.Branch, t.HostWorktree, StateCreated, time.Now().UTC(),
+		t.ID, t.RepoID, t.Source, t.Agent, t.Branch, t.HostWorktree, StateQueued, time.Now().UTC(),
 	)
 	if err != nil {
 		return fmt.Errorf("created test %q: %w", t.ID, err)
@@ -51,9 +66,10 @@ func (s *Store) CreateTask(t NewTask) error {
 	return nil
 }
 
-// UpdateTaskState moves a task to a new state
-func (s *Store) UpdateTaskState(id, state string) error {
-	res, err := s.db.Exec(`UPDATE tasks SET state = ? WHERE id = ?`, state, id)
+// UpdateTaskState moves a task to a new state and sets its failure reason.
+// An empty reason clears it.
+func (s *Store) UpdateTaskState(id, state, reason string) error {
+	res, err := s.db.Exec(`UPDATE tasks SET state = ?, failure_reason = NULLIF(?, '') WHERE id = ?`, state, reason, id)
 	if err != nil {
 		return fmt.Errorf("update task %q state: %w", id, err)
 	}
@@ -85,12 +101,34 @@ func (s *Store) SetTaskBranchWorktree(id, branch, worktree string) error {
 	return nil
 }
 
-// ListTasks returns all tasks, newest first.  Empty at M0 (nothing creates tasks yet).
+const taskColumns = `id, repo_id, source, state, failure_reason, created_at`
+
+// scanTask reads one row selected with taskColumns.
+func scanTask(row interface{ Scan(...any) error }) (Task, error) {
+	var t Task
+	var reason sql.NullString
+	if err := row.Scan(&t.ID, &t.RepoID, &t.Source, &t.State, &reason, &t.CreatedAt); err != nil {
+		return Task{}, err
+	}
+	t.FailureReason = reason.String
+	return t, nil
+}
+
+// GetTask returns the task with the given id, or ErrTaskNotFound.
+func (s *Store) GetTask(id string) (Task, error) {
+	t, err := scanTask(s.db.QueryRow(`SELECT `+taskColumns+` FROM tasks WHERE id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Task{}, fmt.Errorf("%w: %q", ErrTaskNotFound, id)
+	}
+	if err != nil {
+		return Task{}, fmt.Errorf("get task %q: %w", id, err)
+	}
+	return t, nil
+}
+
+// ListTasks returns all tasks, newest first.
 func (s *Store) ListTasks() ([]Task, error) {
-	rows, err := s.db.Query(`
-					SELECT id, repo_id, source, state, created_at
-					FROM tasks
-					ORDER BY created_at DESC`)
+	rows, err := s.db.Query(`SELECT ` + taskColumns + ` FROM tasks ORDER BY created_at DESC`)
 	if err != nil {
 		return nil, fmt.Errorf("query tasks: %w", err)
 	}
@@ -98,8 +136,8 @@ func (s *Store) ListTasks() ([]Task, error) {
 
 	var tasks []Task
 	for rows.Next() {
-		var t Task
-		if err := rows.Scan(&t.ID, &t.RepoID, &t.Source, &t.State, &t.CreatedAt); err != nil {
+		t, err := scanTask(rows)
+		if err != nil {
 			return nil, fmt.Errorf("scan tasks: %w", err)
 		}
 		tasks = append(tasks, t)
@@ -127,10 +165,10 @@ func (s *Store) SweepableTasks() ([]SweepableTask, error) {
 		  SELECT t.id, t.branch, t.host_worktree, r.mirror_path
               FROM tasks t
               JOIN repos r ON r.id = t.repo_id
-              WHERE t.state IN (?, ?, ?)
+              WHERE t.state IN (?, ?, ?, ?)
                 AND t.host_worktree IS NOT NULL
                 AND t.host_worktree != ''`,
-		StateCompleted, StateFailed, StateCancelled,
+		StateSucceeded, StateFailed, StateCancelled, StateTimedOut,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("query sweepable tasks: %w", err)

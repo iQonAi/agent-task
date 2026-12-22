@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"crypto/rand"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -18,21 +17,25 @@ import (
 	"github.com/iQonAi/agent-task/internal/store"
 )
 
-// submitter builds a controller.Request from an API submission — resolving
-// secrets host-side via LoadCredential (D3) — persists the task, and enqueues
-// it on the pool. It implements api.Submitter.
+// submitter checks an API submission, saves it as a queued task, and
+// enqueues it on the pool, resolving secrets host-side via LoadCredential
+// (D3). It implements api.Submitter.
 type submitter struct {
 	cfg   *config.Config
 	store *store.Store
 	pool  *pool.Pool
 }
 
-func (s *submitter) Submit(sr api.SubmitRequest) (string, error) {
+// Submit checks the request and saves it as a queued task. A bad request is
+// an *api.ValidationError and saves nothing. Once the task is saved, a
+// failure to queue or start it is recorded on the task as failed with a
+// failure reason, and Submit still returns the task.
+func (s *submitter) Submit(sr api.SubmitRequest) (store.Task, error) {
 	if sr.Task == "" && sr.Issue == 0 {
-		return "", &api.ValidationError{Field: "task", Message: "one of task or issue is required"}
+		return store.Task{}, &api.ValidationError{Field: "task", Message: "one of task or issue is required"}
 	}
 	if sr.Task != "" && sr.Issue != 0 {
-		return "", &api.ValidationError{Field: "task", Message: "task and issue are mutually exclusive"}
+		return store.Task{}, &api.ValidationError{Field: "task", Message: "task and issue are mutually exclusive"}
 	}
 
 	var rc *config.Repo
@@ -43,38 +46,27 @@ func (s *submitter) Submit(sr api.SubmitRequest) (string, error) {
 		}
 	}
 	if rc == nil {
-		return "", &api.ValidationError{Field: "repo", Message: fmt.Sprintf("unknown repo %q", sr.Repo)}
+		return store.Task{}, &api.ValidationError{Field: "repo", Message: fmt.Sprintf("unknown repo %q", sr.Repo)}
 	}
 
 	ag, err := agent.Lookup(sr.Agent)
 	if err != nil {
-		return "", &api.ValidationError{Field: "agent", Message: err.Error()}
+		return store.Task{}, &api.ValidationError{Field: "agent", Message: err.Error()}
 	}
 	ac, ok := s.cfg.Agents[sr.Agent]
 	if !ok {
-		return "", &api.ValidationError{Field: "agent", Message: fmt.Sprintf("agent %q not configured", sr.Agent)}
-	}
-
-	// Resolve secrets from LoadCredential (host-only). Absent = empty (anon clone
-	// / no model auth), which the downstream steps surface as a clear failure.
-	ghToken, _, err := creds.Get(rc.TokenRef)
-	if err != nil {
-		return "", err
-	}
-	modelToken, _, err := creds.Get(ac.TokenRef)
-	if err != nil {
-		return "", err
+		return store.Task{}, &api.ValidationError{Field: "agent", Message: fmt.Sprintf("agent %q not configured", sr.Agent)}
 	}
 
 	if err := s.store.UpsertRepo(store.Repo{
 		Name: rc.Name, Owner: rc.Owner, Repo: rc.Repo,
 		DefaultBranch: rc.DefaultBranch, TokenRef: rc.TokenRef,
 	}); err != nil {
-		return "", err
+		return store.Task{}, err
 	}
 	repoID, err := s.repoID(rc.Name)
 	if err != nil {
-		return "", err
+		return store.Task{}, err
 	}
 
 	// UnixNano alone can collide (clock steps, parallel submits); a random
@@ -82,7 +74,7 @@ func (s *submitter) Submit(sr api.SubmitRequest) (string, error) {
 	// charset ([a-z0-9-], see runner's name validation).
 	suffix := make([]byte, 4)
 	if _, err := rand.Read(suffix); err != nil {
-		return "", fmt.Errorf("task id suffix: %w", err)
+		return store.Task{}, fmt.Errorf("task id suffix: %w", err)
 	}
 	taskID := fmt.Sprintf("t%d-%x", time.Now().UnixNano(), suffix)
 	source := "task"
@@ -92,9 +84,30 @@ func (s *submitter) Submit(sr api.SubmitRequest) (string, error) {
 	if err := s.store.CreateTask(store.NewTask{
 		ID: taskID, RepoID: repoID, Source: source, Agent: sr.Agent,
 	}); err != nil {
-		return "", err
+		return store.Task{}, err
 	}
-	_ = s.store.InsertEvent(taskID, store.EventState, "Created")
+	_ = s.store.InsertEvent(taskID, store.EventState, store.StateQueued)
+
+	if err := s.enqueue(taskID, sr, rc, ag, ac); err != nil {
+		_ = s.store.UpdateTaskState(taskID, store.StateFailed, err.Error())
+		_ = s.store.InsertEvent(taskID, store.EventState, "queued->failed: "+err.Error())
+	}
+	return s.store.GetTask(taskID)
+}
+
+// enqueue resolves the task's secrets, creates its work dir, and puts it on
+// the pool. An error means the task will never run.
+func (s *submitter) enqueue(taskID string, sr api.SubmitRequest, rc *config.Repo, ag agent.Agent, ac config.AgentConfig) error {
+	// Resolve secrets from LoadCredential (host-only). Absent = empty (anon clone
+	// / no model auth), which the downstream steps surface as a clear failure.
+	ghToken, _, err := creds.Get(rc.TokenRef)
+	if err != nil {
+		return err
+	}
+	modelToken, _, err := creds.Get(ac.TokenRef)
+	if err != nil {
+		return err
+	}
 
 	// Per-task scratch under the shared work root (agentbox-accessible; the root
 	// is setgid to a shared group so both the daemon uid and the container uid
@@ -108,15 +121,15 @@ func (s *submitter) Submit(sr api.SubmitRequest) (string, error) {
 	workDir := filepath.Join(workRoot, taskID)
 	for _, d := range []string{workDir, filepath.Join(workDir, "out")} {
 		if err := os.MkdirAll(d, 0o770); err != nil {
-			return "", err
+			return err
 		}
 		if err := os.Chmod(d, os.ModeSetgid|0o770); err != nil {
-			return "", err
+			return err
 		}
 	}
 
 	timeout, _ := time.ParseDuration(s.cfg.Limits.TaskTimeout)
-	req := controller.Request{
+	return s.pool.Submit(controller.Request{
 		TaskID:   taskID,
 		Title:    sr.Task,
 		RepoName: rc.Name,
@@ -127,31 +140,32 @@ func (s *submitter) Submit(sr api.SubmitRequest) (string, error) {
 		Agent:  ag, AuthMethod: agent.AuthMethod(ac.Auth), AuthValue: modelToken,
 		WorkDir: workDir,
 		Limits:  controller.Limits{CPUs: "2", MemoryMB: 2048, PidsLimit: 256, Timeout: timeout},
-	}
-	if err := s.pool.Submit(req); err != nil {
-		_ = s.store.UpdateTaskState(taskID, store.StateFailed)
-		_ = s.store.InsertEvent(taskID, store.EventState, "->Failed: "+err.Error())
-		if errors.Is(err, pool.ErrQueueFull) || errors.Is(err, pool.ErrShuttingDown) {
-			return "", &api.UnavailableError{Err: err}
-		}
-		return "", err
-	}
-	return taskID, nil
+	})
 }
 
-func (s *submitter) Cancel(taskID string) error {
+// Cancel stops a queued or running task and returns it. A running task ends
+// cancelled once its pipeline stops; a queued task is cancelled at once. A
+// task that already ended is an *api.ConflictError.
+func (s *submitter) Cancel(taskID string) (store.Task, error) {
+	task, err := s.store.GetTask(taskID)
+	if err != nil {
+		return store.Task{}, err
+	}
+	if store.Terminal(task.State) {
+		return store.Task{}, &api.ConflictError{Message: fmt.Sprintf("task %q already ended (state %s)", taskID, task.State)}
+	}
 	found, queued := s.pool.Cancel(taskID)
 	if !found {
-		return fmt.Errorf("task %q is not running", taskID)
+		return store.Task{}, &api.ConflictError{Message: fmt.Sprintf("task %q is not queued or running", taskID)}
 	}
 	_ = s.store.InsertEvent(taskID, store.EventSecurity, "cancel requested")
 	if queued {
 		// The task never started (the pool skips it), so nothing else will
 		// record its terminal state — do it here (§7.1: cancel before start).
-		_ = s.store.UpdateTaskState(taskID, store.StateCancelled)
-		_ = s.store.InsertEvent(taskID, store.EventState, "Created->Cancelled: cancelled before start")
+		_ = s.store.UpdateTaskState(taskID, store.StateCancelled, "cancelled before start")
+		_ = s.store.InsertEvent(taskID, store.EventState, "queued->cancelled: cancelled before start")
 	}
-	return nil
+	return s.store.GetTask(taskID)
 }
 
 func (s *submitter) repoID(name string) (int64, error) {

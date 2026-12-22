@@ -3,7 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
@@ -12,8 +12,6 @@ import (
 	"testing"
 
 	"github.com/iQonAi/agent-task/internal/api"
-	"github.com/iQonAi/agent-task/internal/controller"
-	"github.com/iQonAi/agent-task/internal/pool"
 	"github.com/iQonAi/agent-task/internal/store"
 )
 
@@ -31,24 +29,28 @@ func serveSocket(t *testing.T, handler http.Handler) string {
 	return sock
 }
 
-// fakeSubmitter accepts every submit as task t1, or fails it with
-// submitErr when set, and cancels only t1.
+// fakeSubmitter accepts every submit as task t1, queued, or as task when
+// set, or fails it with submitErr when set. It cancels only t1.
 type fakeSubmitter struct {
 	submitErr error
+	task      *store.Task
 }
 
-func (f fakeSubmitter) Submit(api.SubmitRequest) (string, error) {
+func (f fakeSubmitter) Submit(api.SubmitRequest) (store.Task, error) {
 	if f.submitErr != nil {
-		return "", f.submitErr
+		return store.Task{}, f.submitErr
 	}
-	return "t1", nil
+	if f.task != nil {
+		return *f.task, nil
+	}
+	return store.Task{ID: "t1", Source: "task", State: store.StateQueued}, nil
 }
 
-func (fakeSubmitter) Cancel(id string) error {
+func (fakeSubmitter) Cancel(id string) (store.Task, error) {
 	if id != "t1" {
-		return errors.New("task not found")
+		return store.Task{}, fmt.Errorf("%w: %q", store.ErrTaskNotFound, id)
 	}
-	return nil
+	return store.Task{ID: "t1", Source: "task", State: store.StateRunning}, nil
 }
 
 // testDaemon runs the real api.Server on a temp socket, backed by a store
@@ -88,7 +90,7 @@ func testDaemonHandler(t *testing.T, sub api.Submitter) http.Handler {
 	return api.NewServer(st, sub).Handler()
 }
 
-// TestTaskIDsStayOnTaskPaths drives status and cancel with ids that hold URL
+// TestTaskIDsStayOnTaskPaths drives status, events and cancel with ids that hold URL
 // characters. Each must exit 2 with code bad_input or not_found, print
 // nothing on stdout, and send at most one request, to a task path.
 func TestTaskIDsStayOnTaskPaths(t *testing.T) {
@@ -98,7 +100,7 @@ func TestTaskIDsStayOnTaskPaths(t *testing.T) {
 		seen = append(seen, r.RequestURI)
 		daemon.ServeHTTP(w, r)
 	}))
-	for _, cmd := range []string{"status", "cancel"} {
+	for _, cmd := range []string{"status", "events", "cancel"} {
 		for _, id := range []string{"%zz", "../repos", "", "../../healthz", "t1#junk", "t1?x=1", ".", ".."} {
 			t.Run(cmd+" "+id, func(t *testing.T) {
 				seen = nil
@@ -129,8 +131,9 @@ func runCLI(args ...string) (int, string, string) {
 }
 
 // TestExitCodes covers one case per exit code: 0 worked, 1 doctor checks
-// failed, 2 bad input (local or a daemon 4xx), 3 daemon not reachable, 5
-// daemon 5xx. A failing call prints an api.ErrorBody on stderr.
+// failed or a run whose task could not start, 2 bad input (local or a daemon
+// 4xx), 3 daemon not reachable, 5 daemon 5xx. A failing call prints an
+// api.ErrorBody on stderr.
 func TestExitCodes(t *testing.T) {
 	sock := testDaemon(t)
 	broken := serveSocket(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -139,7 +142,7 @@ func TestExitCodes(t *testing.T) {
 		w.Write([]byte(`{"error":{"code":"internal","message":"database is locked"}}`))
 	}))
 	missing := filepath.Join(t.TempDir(), "missing.sock")
-	fullQueue := testDaemonWith(t, fakeSubmitter{submitErr: &api.UnavailableError{Err: pool.ErrQueueFull}})
+	startFailed := testDaemonWith(t, fakeSubmitter{task: &store.Task{ID: "t2", State: store.StateFailed, FailureReason: "task queue full"}})
 	rejecting := testDaemonWith(t, fakeSubmitter{submitErr: &api.ValidationError{Field: "repo", Message: `unknown repo "nope"`}})
 	doctorConfig := filepath.Join(t.TempDir(), "config.yaml")
 	if err := os.WriteFile(doctorConfig, []byte("repos:\n  - {name: a, owner: o, repo: r, token_ref: gh-token-a}\n"), 0o600); err != nil {
@@ -155,21 +158,21 @@ func TestExitCodes(t *testing.T) {
 	}{
 		{name: "0 worked", args: []string{"ls", "--socket", sock}, wantCode: exitOK},
 		{name: "0 for -h", args: []string{"ls", "-h"}, wantCode: exitOK},
-		{name: "2 missing flag", args: []string{"submit", "--socket", sock}, wantCode: exitBadInput, wantError: "bad_input", wantField: "repo"},
+		{name: "2 missing flag", args: []string{"run", "--socket", sock}, wantCode: exitBadInput, wantError: "bad_input", wantField: "repo"},
 		{name: "2 unknown flag", args: []string{"ls", "--nope"}, wantCode: exitBadInput, wantError: "bad_input"},
 		{name: "2 unknown command", args: []string{"frobnicate"}, wantCode: exitBadInput, wantError: "bad_input"},
 		{name: "2 daemon 4xx", args: []string{"status", "--socket", sock, "nope"}, wantCode: exitBadInput, wantError: "not_found"},
 		{
 			name:     "2 daemon rejects input",
-			args:     []string{"submit", "--socket", rejecting, "--repo", "nope", "--agent", "mock", "--task", "x"},
+			args:     []string{"run", "--socket", rejecting, "--repo", "nope", "--agent", "mock", "--task", "x"},
 			wantCode: exitBadInput, wantError: "bad_input", wantField: "repo",
 		},
 		{name: "3 daemon unreachable", args: []string{"ls", "--socket", missing}, wantCode: exitUnreachable, wantError: "daemon_unreachable"},
 		{name: "5 daemon 5xx", args: []string{"ls", "--socket", broken}, wantCode: exitInternal, wantError: "internal"},
 		{
-			name:     "5 full queue",
-			args:     []string{"submit", "--socket", fullQueue, "--repo", "agent-task", "--agent", "mock", "--task", "x"},
-			wantCode: exitInternal, wantError: "unavailable",
+			name:     "1 task could not start",
+			args:     []string{"run", "--socket", startFailed, "--repo", "agent-task", "--agent", "mock", "--task", "x"},
+			wantCode: exitFailed, wantError: "task_failed",
 		},
 		{
 			name: "1 doctor checks failed",
@@ -303,22 +306,28 @@ func TestCommandsJSONAndHuman(t *testing.T) {
 		{
 			name:      "status",
 			args:      func(t *testing.T) []string { return []string{"status", "--socket", testDaemon(t), "t1"} },
-			jsonWant:  `"events":[{`,
-			humanWant: "state:  Created",
+			jsonWant:  `"id":"t1","repo_id":1,"source":"manual","state":"queued"`,
+			humanWant: "state:  queued",
 		},
 		{
-			name: "submit",
+			name:      "events",
+			args:      func(t *testing.T) []string { return []string{"events", "--socket", testDaemon(t), "t1"} },
+			jsonWant:  `"message":"task created"`,
+			humanWant: "task created",
+		},
+		{
+			name: "run",
 			args: func(t *testing.T) []string {
-				return []string{"submit", "--repo", "agent-task", "--agent", "mock", "--task", "x", "--socket", testDaemon(t)}
+				return []string{"run", "--repo", "agent-task", "--agent", "mock", "--task", "x", "--socket", testDaemon(t)}
 			},
-			jsonWant:  `{"task_id":"t1"}`,
-			humanWant: "t1\n",
+			jsonWant:  `{"id":"t1","repo_id":0,"source":"task","state":"queued"`,
+			humanWant: "id:     t1\nstate:  queued",
 		},
 		{
 			name:      "cancel",
 			args:      func(t *testing.T) []string { return []string{"cancel", "--socket", testDaemon(t), "t1"} },
-			jsonWant:  `"status":"cancelling"`,
-			humanWant: "cancelling t1",
+			jsonWant:  `"id":"t1","repo_id":0,"source":"task","state":"running"`,
+			humanWant: "state:  running",
 		},
 		{
 			name: "repos add",
@@ -399,41 +408,6 @@ func TestCommandsJSONAndHuman(t *testing.T) {
 	}
 }
 
-// TestRunResultJSONAndHuman covers the run command's output. The full
-// command needs Podman, so this calls printRun, the function runRun prints
-// with, on fixed outcomes and checks the exact JSON and the readable text.
-func TestRunResultJSONAndHuman(t *testing.T) {
-	completed := controller.Outcome{
-		State: controller.StateCompleted, Commits: 2, Branch: "b", Worktree: "/w",
-		PRURL: "https://github.com/o/r/pull/1", Artifacts: []controller.Artifact{{Kind: "summary", Path: "/p"}},
-	}
-	failed := controller.Outcome{State: controller.StateFailed, Error: "boom", ExitCode: 1}
-	cases := []struct {
-		out  controller.Outcome
-		want string
-	}{
-		{completed, `{"task_id":"t9","state":"Completed","commits":2,"exit_code":0,"branch":"b","worktree":"/w","pr_url":"https://github.com/o/r/pull/1","artifacts":[{"kind":"summary","path":"/p"}]}` + "\n"},
-		{failed, `{"task_id":"t9","state":"Failed","failure_reason":"boom","commits":0,"exit_code":1,"branch":"","worktree":"","artifacts":[]}` + "\n"},
-	}
-	for _, tc := range cases {
-		var jsonOut bytes.Buffer
-		if err := printRun(&output{stdout: &jsonOut}, "t9", tc.out); err != nil {
-			t.Fatalf("print json: %v", err)
-		}
-		if jsonOut.String() != tc.want {
-			t.Fatalf("json = %q, want %q", jsonOut.String(), tc.want)
-		}
-	}
-
-	o, buf := humanOutput()
-	if err := printRun(o, "t9", completed); err != nil {
-		t.Fatalf("print human: %v", err)
-	}
-	if !strings.Contains(buf.String(), "pr:       https://github.com/o/r/pull/1") || !strings.Contains(buf.String(), "artifact: summary    /p") {
-		t.Fatalf("human = %q, want pr: and artifact: lines", buf.String())
-	}
-}
-
 // TestClassifyTypedErrors covers the CLI's own typed errors: each maps to
 // its own error code and exit code.
 func TestClassifyTypedErrors(t *testing.T) {
@@ -455,55 +429,100 @@ func TestClassifyTypedErrors(t *testing.T) {
 	}
 }
 
-// TestOutcomeError covers how run reports each terminal state: Completed is
-// no error, Failed exits 1, and a cancel or a timeout exits 4.
+// TestOutcomeError covers how run and status report each state: queued,
+// running and succeeded are no error, failed exits 1, and a cancel or a
+// timeout exits 4.
 func TestOutcomeError(t *testing.T) {
 	cases := []struct {
 		name     string
-		out      controller.Outcome
+		task     store.Task
 		wantExit int
 		wantCode string
 	}{
-		{name: "failed", out: controller.Outcome{State: controller.StateFailed, ExitCode: 1, Error: "agent exited 1"}, wantExit: exitFailed, wantCode: "task_failed"},
-		{name: "daemon shutdown", out: controller.Outcome{State: controller.StateFailed, Error: "interrupted by daemon shutdown"}, wantExit: exitFailed, wantCode: "task_failed"},
-		{name: "cancelled", out: controller.Outcome{State: controller.StateCancelled, Error: "cancelled"}, wantExit: exitStopped, wantCode: "task_cancelled"},
-		{name: "timed out", out: controller.Outcome{State: controller.StateFailed, Error: controller.ReasonTimeout}, wantExit: exitStopped, wantCode: "task_timed_out"},
-		{name: "unknown state", out: controller.Outcome{State: "Weird"}, wantExit: exitFailed, wantCode: "task_failed"},
+		{name: "failed", task: store.Task{ID: "t1", State: store.StateFailed, FailureReason: "agent exited 1"}, wantExit: exitFailed, wantCode: "task_failed"},
+		{name: "cancelled", task: store.Task{ID: "t1", State: store.StateCancelled, FailureReason: "cancelled"}, wantExit: exitStopped, wantCode: "task_cancelled"},
+		{name: "timed out", task: store.Task{ID: "t1", State: store.StateTimedOut, FailureReason: "timeout"}, wantExit: exitStopped, wantCode: "task_timed_out"},
+		{name: "unknown state", task: store.Task{ID: "t1", State: "weird"}, wantExit: exitFailed, wantCode: "task_failed"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			exit, detail := classify(outcomeError(tc.out))
-			if exit != tc.wantExit || detail.Code != tc.wantCode || !strings.Contains(detail.Message, "state="+tc.out.State) {
-				t.Fatalf("classify = (%d, %+v), want (%d, %q)", exit, detail, tc.wantExit, tc.wantCode)
+			exit, detail := classify(outcomeError(tc.task))
+			if exit != tc.wantExit || detail.Code != tc.wantCode || !strings.Contains(detail.Message, "state="+tc.task.State) ||
+				!strings.Contains(detail.Message, tc.task.FailureReason) {
+				t.Fatalf("classify = (%d, %+v), want (%d, %q) naming the state and reason", exit, detail, tc.wantExit, tc.wantCode)
 			}
 		})
 	}
-	if err := outcomeError(controller.Outcome{State: controller.StateCompleted}); err != nil {
-		t.Fatalf("completed: err = %v, want nil", err)
+	for _, state := range []string{store.StateQueued, store.StateRunning, store.StateSucceeded} {
+		if err := outcomeError(store.Task{ID: "t1", State: state}); err != nil {
+			t.Fatalf("%s: err = %v, want nil", state, err)
+		}
 	}
 }
 
-// TestIndexRunFailure covers a run whose store cannot be written: indexRun
-// returns an error, and once run wraps it the CLI exits 5 with index_failed,
-// so a caller can tell it apart from an error worth retrying.
-func TestIndexRunFailure(t *testing.T) {
-	out := controller.Outcome{State: controller.StateCompleted, PRURL: "https://github.com/o/r/pull/1"}
-	repoRow := store.Repo{Name: "r", Owner: "o", Repo: "r", DefaultBranch: "main"}
-	if err := indexRun(t.TempDir(), repoRow, "t9", "mock", out); err != nil {
-		t.Fatalf("index into a writable data dir: %v", err)
+// TestStatusExitCodes runs status against the real API for a task in each
+// state. It always prints the task on stdout; the exit code is 0 while the
+// task is live or after it succeeded, 1 after it failed, and 4 after a
+// cancel or a timeout. An unknown task ID exits 2 with not_found.
+func TestStatusExitCodes(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { st.Close() })
+	if err := st.UpsertRepo(store.Repo{Name: "agent-task", Owner: "iQonAi", Repo: "agent-task", DefaultBranch: "main"}); err != nil {
+		t.Fatalf("seed repo: %v", err)
+	}
+	repos, _ := st.ListRepos()
+	cases := []struct {
+		state, reason string
+		wantCode      int
+		wantError     string
+	}{
+		{store.StateQueued, "", exitOK, ""},
+		{store.StateRunning, "", exitOK, ""},
+		{store.StateSucceeded, "", exitOK, ""},
+		{store.StateFailed, "agent exited 1", exitFailed, "task_failed"},
+		{store.StateCancelled, "cancelled", exitStopped, "task_cancelled"},
+		{store.StateTimedOut, "timeout", exitStopped, "task_timed_out"},
+	}
+	for _, tc := range cases {
+		if err := st.CreateTask(store.NewTask{ID: tc.state, RepoID: repos[0].ID, Source: "task"}); err != nil {
+			t.Fatalf("seed %s: %v", tc.state, err)
+		}
+		if err := st.UpdateTaskState(tc.state, tc.state, tc.reason); err != nil {
+			t.Fatalf("set %s: %v", tc.state, err)
+		}
+	}
+	sock := serveSocket(t, api.NewServer(st, nil).Handler())
+
+	for _, tc := range cases {
+		t.Run(tc.state, func(t *testing.T) {
+			code, stdout, stderr := runCLI("status", "--socket", sock, tc.state)
+			if code != tc.wantCode {
+				t.Fatalf("exit code = %d, want %d (stderr %q)", code, tc.wantCode, stderr)
+			}
+			var task store.Task
+			if err := json.Unmarshal([]byte(stdout), &task); err != nil || task.State != tc.state || task.FailureReason != tc.reason {
+				t.Fatalf("stdout = %q, want the task in state %s with reason %q", stdout, tc.state, tc.reason)
+			}
+			if tc.wantError == "" {
+				if stderr != "" {
+					t.Fatalf("stderr = %q, want nothing", stderr)
+				}
+				return
+			}
+			var body api.ErrorBody
+			if err := json.Unmarshal([]byte(stderr), &body); err != nil || body.Error.Code != tc.wantError {
+				t.Fatalf("stderr = %q, want an error with code %q", stderr, tc.wantError)
+			}
+		})
 	}
 
-	notADir := filepath.Join(t.TempDir(), "file")
-	if err := os.WriteFile(notADir, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	err := indexRun(notADir, repoRow, "t9", "mock", out)
-	if err == nil {
-		t.Fatal("index into a data dir that is a file: want an error")
-	}
-	exit, detail := classify(indexFailed("t9", err))
-	if exit != exitInternal || detail.Code != "index_failed" || !strings.Contains(detail.Message, "task t9 ran but could not be recorded in the store; do not run it again") {
-		t.Fatalf("classify = (%d, %+v), want (5, index_failed)", exit, detail)
+	code, stdout, stderr := runCLI("status", "--socket", sock, "nope")
+	var body api.ErrorBody
+	if err := json.Unmarshal([]byte(stderr), &body); err != nil || code != exitBadInput || stdout != "" || body.Error.Code != "not_found" {
+		t.Fatalf("unknown id: exit %d, stdout %q, stderr %q, want exit 2 with not_found", code, stdout, stderr)
 	}
 }
 
@@ -556,8 +575,7 @@ func TestOtherHumanSpellingsAreUnknownFlags(t *testing.T) {
 func TestFlagOnlyCommandsRejectArgs(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "missing.sock")
 	cases := map[string][]string{
-		"run":        {"run", "--task", "x", "--repo-url", "file:///nowhere", "stray"},
-		"submit":     {"submit", "--socket", missing, "--repo", "a", "--task", "x", "stray"},
+		"run":        {"run", "--socket", missing, "--repo", "a", "--task", "x", "stray"},
 		"serve":      {"serve", "--config", "/nonexistent/config.yaml", "stray"},
 		"repos list": {"repos", "list", "--socket", missing, "stray"},
 		"repos add":  {"repos", "add", "--name", "a", "--owner", "o", "--repo", "r", "stray"},
@@ -590,8 +608,6 @@ func TestNamedFileErrorsAreInput(t *testing.T) {
 		args      []string
 		wantField string
 	}{
-		{name: "run github token file", args: []string{"run", "--task", "x", "--repo-url", "file:///nowhere", "--github-token-file", missing}, wantField: "github-token-file"},
-		{name: "run model token file", args: []string{"run", "--task", "x", "--repo-url", "file:///nowhere", "--agent", "mock", "--model-token-file", missing}, wantField: "model-token-file"},
 		{name: "repos doctor unit file", args: []string{"repos", "doctor", "--config", configPath, "--unit-file", missing}, wantField: "unit-file"},
 		{name: "creds list config", args: []string{"creds", "list", "--config", missing}, wantField: "config"},
 	}
@@ -610,60 +626,6 @@ func TestNamedFileErrorsAreInput(t *testing.T) {
 			}
 		})
 	}
-}
-
-// TestRunBadAuthWritesNothing covers a run with an --auth value the agent
-// does not support: it exits 2 on field auth before it creates the work or
-// data dir.
-func TestRunBadAuthWritesNothing(t *testing.T) {
-	root := t.TempDir()
-	workDir := filepath.Join(root, "work")
-	dataDir := filepath.Join(root, "data")
-	code, _, stderr := runCLI("run", "--task", "x", "--repo-url", "file:///nowhere", "--agent", "claude",
-		"--auth", "bogus", "--work-dir", workDir, "--data-dir", dataDir)
-	assertInputError(t, code, stderr, "auth")
-	for _, d := range []string{workDir, dataDir} {
-		if _, err := os.Stat(d); !os.IsNotExist(err) {
-			t.Fatalf("%s exists after a bad --auth (stat err %v)", d, err)
-		}
-	}
-}
-
-// TestRunBadWorkDirWritesNothing covers a run whose --work-dir is a file or
-// sits under a file: it exits 2 on field work-dir before it creates the data
-// dir. A missing --work-dir is created and is not an input error.
-func TestRunBadWorkDirWritesNothing(t *testing.T) {
-	aFile := filepath.Join(t.TempDir(), "file")
-	if err := os.WriteFile(aFile, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	for name, workDir := range map[string]string{"file": aFile, "under a file": filepath.Join(aFile, "work")} {
-		t.Run(name, func(t *testing.T) {
-			dataDir := filepath.Join(t.TempDir(), "data")
-			code, _, stderr := runCLI("run", "--task", "x", "--repo-url", "file:///nowhere", "--agent", "mock",
-				"--work-dir", workDir, "--data-dir", dataDir)
-			assertInputError(t, code, stderr, "work-dir")
-			if _, err := os.Stat(dataDir); !os.IsNotExist(err) {
-				t.Fatalf("data dir exists after a bad --work-dir (stat err %v)", err)
-			}
-		})
-	}
-
-	t.Run("missing is created", func(t *testing.T) {
-		workDir := filepath.Join(t.TempDir(), "missing")
-		_, _, stderr := runCLI("run", "--task", "x", "--repo-url", "file:///nowhere", "--agent", "mock",
-			"--work-dir", workDir, "--data-dir", filepath.Join(t.TempDir(), "data"))
-		var body api.ErrorBody
-		if err := json.Unmarshal([]byte(stderr), &body); err != nil {
-			t.Fatalf("stderr is not a JSON error body: %v (%q)", err, stderr)
-		}
-		if body.Error.Field == "work-dir" {
-			t.Fatalf("error = %+v, want no work-dir error for a missing dir", body.Error)
-		}
-		if info, err := os.Stat(workDir); err != nil || !info.IsDir() {
-			t.Fatalf("work dir not created (stat err %v)", err)
-		}
-	})
 }
 
 // TestNamedFileErrorsWriteNothing covers commands that write: when a file

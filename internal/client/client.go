@@ -55,8 +55,9 @@ func (c *Client) Tasks() ([]store.Task, error) {
 	return tasks, err
 }
 
-// Submit enqueues a task on the daemon and returns the new task id.
-func (c *Client) Submit(repo, agent, task string, issue int) (string, error) {
+// Submit saves a task on the daemon and returns it. A task the daemon could
+// not queue or start comes back in the failed state with a failure reason.
+func (c *Client) Submit(repo, agent, task string, issue int) (store.Task, error) {
 	body := map[string]any{"repo": repo, "agent": agent}
 	if task != "" {
 		body["task"] = task
@@ -64,30 +65,30 @@ func (c *Client) Submit(repo, agent, task string, issue int) (string, error) {
 	if issue > 0 {
 		body["issue"] = issue
 	}
-	var resp struct {
-		TaskID string `json:"task_id"`
-	}
-	if err := c.post("/v1/tasks", body, &resp); err != nil {
-		return "", err
-	}
-	return resp.TaskID, nil
+	var out store.Task
+	err := c.post("/v1/tasks", body, &out)
+	return out, err
 }
 
-// Cancel asks the daemon to cancel a running task.
-func (c *Client) Cancel(taskID string) error {
-	return c.post("/v1/tasks/"+url.PathEscape(taskID)+"/cancel", nil, nil)
+// Cancel asks the daemon to cancel a queued or running task and returns the
+// task.
+func (c *Client) Cancel(taskID string) (store.Task, error) {
+	var out store.Task
+	err := c.post("/v1/tasks/"+url.PathEscape(taskID)+"/cancel", nil, &out)
+	return out, err
 }
 
-// TaskStatus is a task and its audit events, as the daemon reports them.
-type TaskStatus struct {
-	Task   store.Task    `json:"task"`
-	Events []store.Event `json:"events"`
-}
-
-// Status returns a task and its audit events.
-func (c *Client) Status(taskID string) (TaskStatus, error) {
-	var out TaskStatus
+// Task returns one task.
+func (c *Client) Task(taskID string) (store.Task, error) {
+	var out store.Task
 	err := c.get("/v1/tasks/"+url.PathEscape(taskID), &out)
+	return out, err
+}
+
+// Events returns a task's audit events, oldest first.
+func (c *Client) Events(taskID string) ([]store.Event, error) {
+	var out []store.Event
+	err := c.get("/v1/tasks/"+url.PathEscape(taskID)+"/events", &out)
 	return out, err
 }
 

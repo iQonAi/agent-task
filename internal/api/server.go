@@ -10,10 +10,7 @@ import (
 	"github.com/iQonAi/agent-task/internal/store"
 )
 
-var (
-	errNoSubmitter  = errors.New("task submission is not available on this server")
-	errTaskNotFound = errors.New("task not found")
-)
+var errNoSubmitter = errors.New("task submission is not available on this server")
 
 // SubmitRequest is the body of POST /v1/tasks.
 type SubmitRequest struct {
@@ -32,21 +29,22 @@ type ValidationError struct {
 
 func (e *ValidationError) Error() string { return e.Message }
 
-// UnavailableError is a Submit error caused by the daemon being unable to
-// take work right now, such as a full queue. The server answers it with 503.
-type UnavailableError struct {
-	Err error
+// ConflictError is an error caused by the task's current state, such as a
+// cancel of a task that already ended. The server answers it with 409.
+type ConflictError struct {
+	Message string
 }
 
-func (e *UnavailableError) Error() string { return e.Err.Error() }
+func (e *ConflictError) Error() string { return e.Message }
 
-func (e *UnavailableError) Unwrap() error { return e.Err }
-
-// Submitter enqueues and cancels tasks. Implemented by the daemon; nil for the
-// read-only server (M0/M1 tests).
+// Submitter saves and cancels tasks. Implemented by the daemon; nil for the
+// read-only server (M0/M1 tests). Submit returns the saved task; a failure
+// to queue or start it is recorded on the task, not returned. Cancel returns
+// the task, or a ConflictError when the task already ended. Both return an
+// error wrapping store.ErrTaskNotFound for an unknown task.
 type Submitter interface {
-	Submit(SubmitRequest) (taskID string, err error)
-	Cancel(taskID string) error
+	Submit(SubmitRequest) (store.Task, error)
+	Cancel(taskID string) (store.Task, error)
 }
 
 // Server holds what the handlers need.
@@ -67,6 +65,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/repos", s.handleRepos)
 	mux.HandleFunc("GET /v1/tasks", s.handleTasks)
 	mux.HandleFunc("GET /v1/tasks/{id}", s.handleTaskStatus)
+	mux.HandleFunc("GET /v1/tasks/{id}/events", s.handleTaskEvents)
 	mux.HandleFunc("POST /v1/tasks", s.handleSubmit)
 	mux.HandleFunc("POST /v1/tasks/{id}/cancel", s.handleCancel)
 	return jsonRouteErrors(mux)
@@ -114,24 +113,27 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
-	id, err := s.sub.Submit(sr)
+	task, err := s.sub.Submit(sr)
 	if err != nil {
-		writeError(w, submitStatus(err), err)
+		writeError(w, errorStatus(err), err)
 		return
 	}
-	writeJSON(w, http.StatusAccepted, map[string]string{"task_id": id})
+	writeJSON(w, http.StatusCreated, task)
 }
 
-// submitStatus returns the HTTP status for a Submit error: 400 for a
-// ValidationError, 503 for an UnavailableError, and 500 for anything else.
-func submitStatus(err error) int {
+// errorStatus returns the HTTP status for a Submitter or store error: 400
+// for a ValidationError, 404 for an unknown task, 409 for a ConflictError,
+// and 500 for anything else.
+func errorStatus(err error) int {
 	var invalid *ValidationError
-	var unavailable *UnavailableError
+	var conflict *ConflictError
 	switch {
 	case errors.As(err, &invalid):
 		return http.StatusBadRequest
-	case errors.As(err, &unavailable):
-		return http.StatusServiceUnavailable
+	case errors.Is(err, store.ErrTaskNotFound):
+		return http.StatusNotFound
+	case errors.As(err, &conflict):
+		return http.StatusConflict
 	default:
 		return http.StatusInternalServerError
 	}
@@ -142,30 +144,29 @@ func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, errNoSubmitter)
 		return
 	}
-	if err := s.sub.Cancel(r.PathValue("id")); err != nil {
-		writeError(w, http.StatusNotFound, err)
+	task, err := s.sub.Cancel(r.PathValue("id"))
+	if err != nil {
+		writeError(w, errorStatus(err), err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"status": "cancelling"})
+	writeJSON(w, http.StatusOK, task)
 }
 
-// handleTaskStatus returns a task plus its audit events.
+// handleTaskStatus returns one task.
 func (s *Server) handleTaskStatus(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	tasks, err := s.store.ListTasks()
+	task, err := s.store.GetTask(r.PathValue("id"))
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
+		writeError(w, errorStatus(err), err)
 		return
 	}
-	var found *store.Task
-	for i := range tasks {
-		if tasks[i].ID == id {
-			found = &tasks[i]
-			break
-		}
-	}
-	if found == nil {
-		writeError(w, http.StatusNotFound, errTaskNotFound)
+	writeJSON(w, http.StatusOK, task)
+}
+
+// handleTaskEvents returns a task's audit events, oldest first.
+func (s *Server) handleTaskEvents(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if _, err := s.store.GetTask(id); err != nil {
+		writeError(w, errorStatus(err), err)
 		return
 	}
 	events, err := s.store.ListEvents(id)
@@ -176,7 +177,7 @@ func (s *Server) handleTaskStatus(w http.ResponseWriter, r *http.Request) {
 	if events == nil {
 		events = []store.Event{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"task": found, "events": events})
+	writeJSON(w, http.StatusOK, events)
 }
 
 func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
@@ -240,6 +241,8 @@ func CodeForStatus(status int) string {
 		return "not_found"
 	case status == http.StatusMethodNotAllowed:
 		return "method_not_allowed"
+	case status == http.StatusConflict:
+		return "conflict"
 	case status == http.StatusServiceUnavailable:
 		return "unavailable"
 	case status >= 500:

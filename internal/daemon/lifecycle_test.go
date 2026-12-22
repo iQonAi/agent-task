@@ -1,0 +1,181 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"net"
+	"net/http"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/iQonAi/agent-task/internal/api"
+	"github.com/iQonAi/agent-task/internal/client"
+	"github.com/iQonAi/agent-task/internal/config"
+	"github.com/iQonAi/agent-task/internal/controller"
+	"github.com/iQonAi/agent-task/internal/pool"
+	"github.com/iQonAi/agent-task/internal/store"
+)
+
+// lifecycleDaemon serves the real API, backed by the real submitter and
+// pool p, on a temp socket. It returns the submitter and a client for the
+// socket.
+func lifecycleDaemon(t *testing.T, st *store.Store, p *pool.Pool) (*submitter, *client.Client) {
+	t.Helper()
+	t.Setenv("CREDENTIALS_DIRECTORY", "")
+	cfg := &config.Config{
+		DataDir: t.TempDir(),
+		Limits:  config.Limits{MaxConcurrent: 1, TaskTimeout: "30m"},
+		Repos:   []config.Repo{{Name: "agent-task", Owner: "iQonAi", Repo: "agent-task", DefaultBranch: "main", TokenRef: "gh"}},
+		Agents:  map[string]config.AgentConfig{"mock": {Auth: "api_key", TokenRef: "model"}},
+	}
+	sub := &submitter{cfg: cfg, store: st, pool: p}
+
+	sock := filepath.Join(t.TempDir(), "d.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	srv := &http.Server{Handler: api.NewServer(st, sub).Handler()}
+	go srv.Serve(ln)
+	t.Cleanup(func() { srv.Close() })
+	return sub, client.New(sock)
+}
+
+// TestTaskWalksToEachFinalState runs a task through the real submitter, pool
+// and API for each final state. Each task starts queued, moves to running,
+// and ends in its final state, and the status route shows every step. The
+// run function ends each task the way the daemon's does: the task's text
+// picks success or failure, and a cancel or a deadline goes through
+// controller.ContextOutcome.
+func TestTaskWalksToEachFinalState(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer st.Close()
+
+	step := make(chan struct{})
+	running := make(chan string)
+	finished := make(chan string)
+	run := func(ctx context.Context, req controller.Request) (controller.Outcome, error) {
+		<-step
+		_ = st.UpdateTaskState(req.TaskID, store.StateRunning, "")
+		running <- req.TaskID
+		<-step
+		var state, reason string
+		switch req.Title {
+		case "succeed":
+			state = store.StateSucceeded
+		case "fail":
+			state, reason = store.StateFailed, "agent exited 1"
+		case "time out":
+			deadline, cancel := context.WithTimeout(ctx, 10*time.Millisecond)
+			defer cancel()
+			<-deadline.Done()
+			state, reason, _ = controller.ContextOutcome(deadline)
+		case "cancel":
+			<-ctx.Done()
+			state, reason, _ = controller.ContextOutcome(ctx)
+		}
+		_ = st.UpdateTaskState(req.TaskID, state, reason)
+		finished <- req.TaskID
+		return controller.Outcome{State: state, Error: reason}, nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	p := pool.New(ctx, run, 1, 4)
+	defer func() { cancel(); p.WaitTimeout(5 * time.Second) }()
+	sub, c := lifecycleDaemon(t, st, p)
+
+	cases := []struct {
+		text, wantState, wantReason string
+	}{
+		{"succeed", store.StateSucceeded, ""},
+		{"fail", store.StateFailed, "agent exited 1"},
+		{"time out", store.StateTimedOut, controller.ReasonTimeout},
+		{"cancel", store.StateCancelled, "cancelled"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.text, func(t *testing.T) {
+			task, err := c.Submit("agent-task", "mock", tc.text, 0)
+			if err != nil || task.State != store.StateQueued {
+				t.Fatalf("run = (%+v, %v), want a queued task", task, err)
+			}
+			assertStatus(t, c, task.ID, store.StateQueued, "")
+
+			step <- struct{}{}
+			<-running
+			assertStatus(t, c, task.ID, store.StateRunning, "")
+
+			if tc.text == "cancel" {
+				got, err := sub.Cancel(task.ID)
+				if err != nil || got.State != store.StateRunning {
+					t.Fatalf("cancel = (%+v, %v), want the running task", got, err)
+				}
+			}
+			step <- struct{}{}
+			<-finished
+			assertStatus(t, c, task.ID, tc.wantState, tc.wantReason)
+
+			if _, err := c.Cancel(task.ID); !isStatus(err, http.StatusConflict) {
+				t.Fatalf("cancel after the end: err = %v, want a 409", err)
+			}
+		})
+	}
+
+	if _, err := c.Task("nope"); !isStatus(err, http.StatusNotFound) {
+		t.Fatalf("status of an unknown task: err = %v, want a 404", err)
+	}
+	if _, err := c.Cancel("nope"); !isStatus(err, http.StatusNotFound) {
+		t.Fatalf("cancel of an unknown task: err = %v, want a 404", err)
+	}
+}
+
+// TestStartFailureIsAFailedTask forces a start failure, a pool that is
+// shutting down, and checks that run gets the saved task back with no
+// error, and status shows it failed with the reason.
+func TestStartFailureIsAFailedTask(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer st.Close()
+	stopped, cancel := context.WithCancel(context.Background())
+	cancel()
+	p := pool.New(stopped, nil, 1, 0)
+	p.Wait()
+	_, c := lifecycleDaemon(t, st, p)
+
+	task, err := c.Submit("agent-task", "mock", "x", 0)
+	if err != nil {
+		t.Fatalf("run returned an error for a start failure: %v", err)
+	}
+	if task.State != store.StateFailed || task.FailureReason != pool.ErrShuttingDown.Error() {
+		t.Fatalf("run returned %+v, want failed with reason %q", task, pool.ErrShuttingDown)
+	}
+	assertStatus(t, c, task.ID, store.StateFailed, pool.ErrShuttingDown.Error())
+
+	events, err := c.Events(task.ID)
+	if err != nil || len(events) != 2 || events[1].Message != "queued->failed: "+pool.ErrShuttingDown.Error() {
+		t.Fatalf("events = (%+v, %v), want queued then queued->failed with the reason", events, err)
+	}
+}
+
+// assertStatus fails t unless the status route shows task id in wantState
+// with wantReason.
+func assertStatus(t *testing.T, c *client.Client, id, wantState, wantReason string) {
+	t.Helper()
+	got, err := c.Task(id)
+	if err != nil {
+		t.Fatalf("status %s: %v", id, err)
+	}
+	if got.State != wantState || got.FailureReason != wantReason {
+		t.Fatalf("status %s = %+v, want state %q and reason %q", id, got, wantState, wantReason)
+	}
+}
+
+// isStatus reports whether err is a daemon answer with the given HTTP status.
+func isStatus(err error, status int) bool {
+	var de *client.Error
+	return errors.As(err, &de) && de.Status == status
+}
