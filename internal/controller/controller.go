@@ -51,8 +51,7 @@ func ContextOutcome(ctx context.Context) (state, reason string, ok bool) {
 }
 
 // Recorder persists lifecycle state, audit events, artifacts, and the PR URL.
-// *store.Store satisfies it; nil disables recording (the standalone --local path
-// records after the run).
+// *store.Store satisfies it; nil disables recording.
 type Recorder interface {
 	UpdateTaskState(id, state, reason string) error
 	InsertEvent(taskID, eventType, message string) error
