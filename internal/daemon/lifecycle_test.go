@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/iQonAi/agent-task/internal/agent"
 	"github.com/iQonAi/agent-task/internal/api"
 	"github.com/iQonAi/agent-task/internal/client"
 	"github.com/iQonAi/agent-task/internal/config"
@@ -210,5 +211,59 @@ func TestStartFailureNotSavedIsAnError(t *testing.T) {
 	task, err := c.Submit("agent-task", "mock", "x", 0)
 	if !isStatus(err, http.StatusInternalServerError) {
 		t.Fatalf("run = (%+v, %v), want a 500", task, err)
+	}
+}
+
+// TestCancelBeforeEnqueue covers a cancel that lands after the task is saved
+// but before it reaches the pool. Submit holds s.mu across that gap, so the
+// race cannot be timed from a test; this drives the two halves in the order
+// the race would run them. Cancel must report the task cancelled, not 409,
+// and enqueue must then leave it off the pool.
+func TestCancelBeforeEnqueue(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer st.Close()
+	ran := make(chan string, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	p := pool.New(ctx, func(_ context.Context, req controller.Request) (controller.Outcome, error) {
+		ran <- req.TaskID
+		<-ctx.Done()
+		return controller.Outcome{}, nil
+	}, 1, 4)
+	defer func() { cancel(); p.WaitTimeout(5 * time.Second) }()
+	sub, _ := lifecycleDaemon(t, st, p)
+
+	if err := st.UpsertRepo(store.Repo{Name: "agent-task", Owner: "iQonAi", Repo: "agent-task", DefaultBranch: "main", TokenRef: "gh"}); err != nil {
+		t.Fatalf("seed repo: %v", err)
+	}
+	repoID, err := sub.repoID("agent-task")
+	if err != nil {
+		t.Fatalf("repo id: %v", err)
+	}
+	if err := st.CreateTask(store.NewTask{ID: "t-gap", RepoID: repoID, Source: "task", Agent: "mock"}); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	got, err := sub.Cancel("t-gap")
+	if err != nil || got.State != store.StateCancelled || got.FailureReason != "cancelled before start" {
+		t.Fatalf("cancel = (%+v, %v), want cancelled before start", got, err)
+	}
+
+	ac := sub.cfg.Agents["mock"]
+	if err := sub.enqueue("t-gap", api.SubmitRequest{Repo: "agent-task", Agent: "mock", Task: "x"}, &sub.cfg.Repos[0], agent.Mock(), ac); err != nil {
+		t.Fatalf("enqueue: %v", err)
+	}
+	if found, _ := p.Cancel("t-gap"); found {
+		t.Fatal("a cancelled task reached the pool")
+	}
+	select {
+	case id := <-ran:
+		t.Fatalf("task %s ran after it was cancelled", id)
+	default:
+	}
+	if task, _ := st.GetTask("t-gap"); task.State != store.StateCancelled {
+		t.Fatalf("state = %q, want cancelled", task.State)
 	}
 }

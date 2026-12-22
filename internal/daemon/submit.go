@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/iQonAi/agent-task/internal/agent"
@@ -19,11 +20,14 @@ import (
 
 // submitter checks an API submission, saves it as a queued task, and
 // enqueues it on the pool, resolving secrets host-side via LoadCredential
-// (D3). It implements api.Submitter.
+// (D3). It implements api.Submitter. mu makes enqueueing a task and
+// cancelling one take turns, so a cancel that lands before the task reaches
+// the pool still stops it.
 type submitter struct {
 	cfg   *config.Config
 	store *store.Store
 	pool  *pool.Pool
+	mu    sync.Mutex
 }
 
 // Submit checks the request and saves it as a queued task. A bad request is
@@ -89,6 +93,8 @@ func (s *submitter) Submit(sr api.SubmitRequest) (store.Task, error) {
 	}
 	_ = s.store.InsertEvent(taskID, store.EventState, store.StateQueued)
 
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if err := s.enqueue(taskID, sr, rc, ag, ac); err != nil {
 		if uerr := s.store.UpdateTaskState(taskID, store.StateFailed, err.Error()); uerr != nil {
 			return store.Task{}, fmt.Errorf("task %s could not start (%v) and could not be marked failed: %w", taskID, err, uerr)
@@ -99,8 +105,17 @@ func (s *submitter) Submit(sr api.SubmitRequest) (store.Task, error) {
 }
 
 // enqueue resolves the task's secrets, creates its work dir, and puts it on
-// the pool. An error means the task will never run.
+// the pool. It does nothing for a task that was cancelled before it got
+// here. An error means the task will never run. The caller holds s.mu.
 func (s *submitter) enqueue(taskID string, sr api.SubmitRequest, rc *config.Repo, ag agent.Agent, ac config.AgentConfig) error {
+	task, err := s.store.GetTask(taskID)
+	if err != nil {
+		return err
+	}
+	if task.State == store.StateCancelled {
+		return nil
+	}
+
 	// Resolve secrets from LoadCredential (host-only). Absent = empty (anon clone
 	// / no model auth), which the downstream steps surface as a clear failure.
 	ghToken, _, err := creds.Get(rc.TokenRef)
@@ -148,8 +163,11 @@ func (s *submitter) enqueue(taskID string, sr api.SubmitRequest, rc *config.Repo
 
 // Cancel stops a queued or running task and returns it. A running task ends
 // cancelled once its pipeline stops; a queued task is cancelled at once. A
-// task that already ended is an *api.ConflictError.
+// task that already ended is an *api.ConflictError. A queued task that has
+// not reached the pool yet is cancelled too; enqueue then skips it.
 func (s *submitter) Cancel(taskID string) (store.Task, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	task, err := s.store.GetTask(taskID)
 	if err != nil {
 		return store.Task{}, err
@@ -158,11 +176,11 @@ func (s *submitter) Cancel(taskID string) (store.Task, error) {
 		return store.Task{}, &api.ConflictError{Message: fmt.Sprintf("task %q already ended (state %s)", taskID, task.State)}
 	}
 	found, queued := s.pool.Cancel(taskID)
-	if !found {
+	if !found && task.State != store.StateQueued {
 		return store.Task{}, &api.ConflictError{Message: fmt.Sprintf("task %q is not queued or running", taskID)}
 	}
 	_ = s.store.InsertEvent(taskID, store.EventSecurity, "cancel requested")
-	if queued {
+	if queued || !found {
 		// The task never started (the pool skips it), so nothing else will
 		// record its terminal state — do it here (§7.1: cancel before start).
 		_ = s.store.UpdateTaskState(taskID, store.StateCancelled, "cancelled before start")
