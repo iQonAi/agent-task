@@ -29,7 +29,8 @@ type submitter struct {
 // Submit checks the request and saves it as a queued task. A bad request is
 // an *api.ValidationError and saves nothing. Once the task is saved, a
 // failure to queue or start it is recorded on the task as failed with a
-// failure reason, and Submit still returns the task.
+// failure reason, and Submit still returns the task. If that failed state
+// cannot be saved, Submit returns the error.
 func (s *submitter) Submit(sr api.SubmitRequest) (store.Task, error) {
 	if sr.Task == "" && sr.Issue == 0 {
 		return store.Task{}, &api.ValidationError{Field: "task", Message: "one of task or issue is required"}
@@ -89,7 +90,9 @@ func (s *submitter) Submit(sr api.SubmitRequest) (store.Task, error) {
 	_ = s.store.InsertEvent(taskID, store.EventState, store.StateQueued)
 
 	if err := s.enqueue(taskID, sr, rc, ag, ac); err != nil {
-		_ = s.store.UpdateTaskState(taskID, store.StateFailed, err.Error())
+		if uerr := s.store.UpdateTaskState(taskID, store.StateFailed, err.Error()); uerr != nil {
+			return store.Task{}, fmt.Errorf("task %s could not start (%v) and could not be marked failed: %w", taskID, err, uerr)
+		}
 		_ = s.store.InsertEvent(taskID, store.EventState, "queued->failed: "+err.Error())
 	}
 	return s.store.GetTask(taskID)

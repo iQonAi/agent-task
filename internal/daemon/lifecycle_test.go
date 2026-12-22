@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"net"
 	"net/http"
@@ -178,4 +179,36 @@ func assertStatus(t *testing.T, c *client.Client, id, wantState, wantReason stri
 func isStatus(err error, status int) bool {
 	var de *client.Error
 	return errors.As(err, &de) && de.Status == status
+}
+
+// TestStartFailureNotSavedIsAnError forces a start failure and makes the
+// store refuse the failed state. run must then get an error (HTTP 500)
+// instead of a task that would stay queued forever.
+func TestStartFailureNotSavedIsAnError(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "test.db")
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer st.Close()
+	raw, err := sql.Open("sqlite", "file:"+dbPath)
+	if err != nil {
+		t.Fatalf("open raw: %v", err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec(`CREATE TRIGGER refuse_failed BEFORE UPDATE OF state ON tasks
+		WHEN NEW.state = 'failed' BEGIN SELECT RAISE(ABORT, 'disk full'); END`); err != nil {
+		t.Fatalf("create trigger: %v", err)
+	}
+
+	stopped, cancel := context.WithCancel(context.Background())
+	cancel()
+	p := pool.New(stopped, nil, 1, 0)
+	p.Wait()
+	_, c := lifecycleDaemon(t, st, p)
+
+	task, err := c.Submit("agent-task", "mock", "x", 0)
+	if !isStatus(err, http.StatusInternalServerError) {
+		t.Fatalf("run = (%+v, %v), want a 500", task, err)
+	}
 }
