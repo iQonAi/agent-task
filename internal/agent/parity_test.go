@@ -27,7 +27,7 @@ func TestAdapterContractParity(t *testing.T) {
 		unsupported []AuthMethod
 	}{
 		{
-			name:        "claude",
+			name:        "claude-code",
 			agent:       Claude(),
 			supported:   []AuthMethod{AuthSubscription, AuthAPIKey},
 			unsupported: []AuthMethod{"bogus"},

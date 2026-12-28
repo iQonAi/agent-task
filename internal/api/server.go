@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 
+	"github.com/iQonAi/agent-task/internal/creds"
 	"github.com/iQonAi/agent-task/internal/store"
 )
 
@@ -47,14 +48,19 @@ type Submitter interface {
 	Cancel(taskID string) (store.Task, error)
 }
 
-// Server holds what the handlers need.
+// Server holds what the handlers need. secrets is the private directory that
+// account secrets are written to; nil turns account changes off.
 type Server struct {
-	store *store.Store
-	sub   Submitter
+	store   *store.Store
+	sub     Submitter
+	secrets *creds.Dir
 }
 
-func NewServer(s *store.Store, sub Submitter) *Server {
-	return &Server{store: s, sub: sub}
+// NewServer returns a server that reads from s, saves tasks through sub, and
+// writes account secrets to secrets. A nil sub or secrets turns off the
+// routes that need it.
+func NewServer(s *store.Store, sub Submitter, secrets *creds.Dir) *Server {
+	return &Server{store: s, sub: sub, secrets: secrets}
 }
 
 // Handler builds the route table. http.ServeMux is the stdlib router; modern Go
@@ -68,6 +74,16 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/tasks/{id}/events", s.handleTaskEvents)
 	mux.HandleFunc("POST /v1/tasks", s.handleSubmit)
 	mux.HandleFunc("POST /v1/tasks/{id}/cancel", s.handleCancel)
+	mux.HandleFunc("GET /v1/agents", s.handleAgents)
+	mux.HandleFunc("POST /v1/agents", s.handleAddAgent)
+	mux.HandleFunc("GET /v1/agents/{name}", s.handleAgent)
+	mux.HandleFunc("DELETE /v1/agents/{name}", s.handleRemoveAgent)
+	mux.HandleFunc("POST /v1/agents/{name}/accounts", s.handleAttach)
+	mux.HandleFunc("DELETE /v1/agents/{name}/accounts/{account}", s.handleDetach)
+	mux.HandleFunc("GET /v1/accounts", s.handleAccounts)
+	mux.HandleFunc("POST /v1/accounts", s.handleAddAccount)
+	mux.HandleFunc("DELETE /v1/accounts/{name}", s.handleRemoveAccount)
+	mux.HandleFunc("POST /v1/accounts/{name}/test", s.handleTestAccount)
 	return jsonRouteErrors(mux)
 }
 
@@ -122,17 +138,17 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
 }
 
 // errorStatus returns the HTTP status for a Submitter or store error: 400
-// for a ValidationError, 404 for an unknown task, 409 for a ConflictError,
-// and 500 for anything else.
+// for a ValidationError, 404 for an unknown task, agent or account, 409 for a
+// ConflictError or a name that already exists, and 500 for anything else.
 func errorStatus(err error) int {
 	var invalid *ValidationError
 	var conflict *ConflictError
 	switch {
 	case errors.As(err, &invalid):
 		return http.StatusBadRequest
-	case errors.Is(err, store.ErrTaskNotFound):
+	case errors.Is(err, store.ErrTaskNotFound), errors.Is(err, store.ErrNotFound):
 		return http.StatusNotFound
-	case errors.As(err, &conflict):
+	case errors.As(err, &conflict), errors.Is(err, store.ErrExists):
 		return http.StatusConflict
 	default:
 		return http.StatusInternalServerError

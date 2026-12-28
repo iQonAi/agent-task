@@ -87,7 +87,7 @@ func testDaemonHandler(t *testing.T, sub api.Submitter) http.Handler {
 	if err := st.InsertEvent("t1", "created", "task created"); err != nil {
 		t.Fatalf("seed event: %v", err)
 	}
-	return api.NewServer(st, sub).Handler()
+	return api.NewServer(st, sub, nil).Handler()
 }
 
 // TestTaskIDsStayOnTaskPaths drives status, events and cancel with ids that hold URL
@@ -494,7 +494,7 @@ func TestStatusExitCodes(t *testing.T) {
 			t.Fatalf("set %s: %v", tc.state, err)
 		}
 	}
-	sock := serveSocket(t, api.NewServer(st, nil).Handler())
+	sock := serveSocket(t, api.NewServer(st, nil, nil).Handler())
 
 	for _, tc := range cases {
 		t.Run(tc.state, func(t *testing.T) {

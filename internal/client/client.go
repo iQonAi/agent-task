@@ -92,6 +92,78 @@ func (c *Client) Events(taskID string) ([]store.Event, error) {
 	return out, err
 }
 
+// Agents returns the enabled agents with their attached accounts.
+func (c *Client) Agents() ([]store.Agent, error) {
+	var out []store.Agent
+	err := c.get("/v1/agents", &out)
+	return out, err
+}
+
+// Agent returns one enabled agent.
+func (c *Client) Agent(name string) (store.Agent, error) {
+	var out store.Agent
+	err := c.get("/v1/agents/"+url.PathEscape(name), &out)
+	return out, err
+}
+
+// AddAgent enables the built-in agent name and returns it.
+func (c *Client) AddAgent(name string) (store.Agent, error) {
+	var out store.Agent
+	err := c.post("/v1/agents", api.AddAgentRequest{Name: name}, &out)
+	return out, err
+}
+
+// RemoveAgent disables the agent name and returns it as it was.
+func (c *Client) RemoveAgent(name string) (store.Agent, error) {
+	var out store.Agent
+	err := c.do(http.MethodDelete, "/v1/agents/"+url.PathEscape(name), nil, &out)
+	return out, err
+}
+
+// Attach attaches account to agent and returns the agent.
+func (c *Client) Attach(agent, account string) (store.Agent, error) {
+	var out store.Agent
+	err := c.post("/v1/agents/"+url.PathEscape(agent)+"/accounts", api.AttachRequest{Account: account}, &out)
+	return out, err
+}
+
+// Detach detaches account from agent and returns the agent.
+func (c *Client) Detach(agent, account string) (store.Agent, error) {
+	var out store.Agent
+	err := c.do(http.MethodDelete, "/v1/agents/"+url.PathEscape(agent)+"/accounts/"+url.PathEscape(account), nil, &out)
+	return out, err
+}
+
+// Accounts returns every account. No account carries its secret.
+func (c *Client) Accounts() ([]store.Account, error) {
+	var out []store.Account
+	err := c.get("/v1/accounts", &out)
+	return out, err
+}
+
+// AddAccount sends req to the daemon, which writes the secret, and returns
+// the saved account without its secret.
+func (c *Client) AddAccount(req api.AddAccountRequest) (store.Account, error) {
+	var out store.Account
+	err := c.post("/v1/accounts", req, &out)
+	return out, err
+}
+
+// RemoveAccount deletes the account name and its secret and returns the
+// account as it was.
+func (c *Client) RemoveAccount(name string) (store.Account, error) {
+	var out store.Account
+	err := c.do(http.MethodDelete, "/v1/accounts/"+url.PathEscape(name), nil, &out)
+	return out, err
+}
+
+// TestAccount runs the daemon's checks on the account name.
+func (c *Client) TestAccount(name string) (api.AccountTest, error) {
+	var out api.AccountTest
+	err := c.post("/v1/accounts/"+url.PathEscape(name)+"/test", nil, &out)
+	return out, err
+}
+
 // Error is an error answer (a non-2xx status) from the daemon, decoded from
 // its JSON error body.
 type Error struct {

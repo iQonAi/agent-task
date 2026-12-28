@@ -33,9 +33,8 @@ func TestSubmitCreatesTaskAndEnqueues(t *testing.T) {
 		DataDir: t.TempDir(),
 		Limits:  config.Limits{MaxConcurrent: 1, TaskTimeout: "30m"},
 		Repos:   []config.Repo{{Name: "agent-task", Owner: "iQonAi", Repo: "agent-task", DefaultBranch: "main", TokenRef: "gh"}},
-		Agents:  map[string]config.AgentConfig{"mock": {Auth: "api_key", TokenRef: "model"}},
 	}
-	s := &submitter{cfg: cfg, store: st, pool: p}
+	s := &submitter{cfg: cfg, store: st, pool: p, secrets: mockAccount(t, st)}
 
 	task, err := s.Submit(api.SubmitRequest{Repo: "agent-task", Agent: "mock", Task: "do a thing"})
 	if err != nil {
@@ -193,9 +192,8 @@ func TestCancelQueuedRecordsCancelled(t *testing.T) {
 		DataDir: t.TempDir(),
 		Limits:  config.Limits{MaxConcurrent: 1, TaskTimeout: "30m"},
 		Repos:   []config.Repo{{Name: "agent-task", Owner: "iQonAi", Repo: "agent-task", DefaultBranch: "main", TokenRef: "gh"}},
-		Agents:  map[string]config.AgentConfig{"mock": {Auth: "api_key", TokenRef: "model"}},
 	}
-	s := &submitter{cfg: cfg, store: st, pool: p}
+	s := &submitter{cfg: cfg, store: st, pool: p, secrets: mockAccount(t, st)}
 
 	if _, err := s.Submit(api.SubmitRequest{Repo: "agent-task", Agent: "mock", Task: "hold the worker"}); err != nil {
 		t.Fatalf("submit 1: %v", err)
@@ -252,9 +250,11 @@ func TestSubmitErrorTypes(t *testing.T) {
 		DataDir: t.TempDir(),
 		Limits:  config.Limits{MaxConcurrent: 1, TaskTimeout: "30m"},
 		Repos:   []config.Repo{{Name: "agent-task", Owner: "iQonAi", Repo: "agent-task", DefaultBranch: "main", TokenRef: "gh"}},
-		Agents:  map[string]config.AgentConfig{"mock": {Auth: "api_key", TokenRef: "model"}},
 	}
-	s := &submitter{cfg: cfg, store: st, pool: busy}
+	s := &submitter{cfg: cfg, store: st, pool: busy, secrets: mockAccount(t, st)}
+	if err := st.AddAgent("pi"); err != nil {
+		t.Fatalf("add pi: %v", err)
+	}
 
 	invalid := []struct {
 		name  string
@@ -263,7 +263,8 @@ func TestSubmitErrorTypes(t *testing.T) {
 	}{
 		{"unknown repo", api.SubmitRequest{Repo: "nope", Agent: "mock", Task: "x"}, "repo"},
 		{"unknown agent", api.SubmitRequest{Repo: "agent-task", Agent: "ghost", Task: "x"}, "agent"},
-		{"agent not configured", api.SubmitRequest{Repo: "agent-task", Agent: "claude", Task: "x"}, "agent"},
+		{"agent not enabled", api.SubmitRequest{Repo: "agent-task", Agent: "claude-code", Task: "x"}, "agent"},
+		{"agent with no account", api.SubmitRequest{Repo: "agent-task", Agent: "pi", Task: "x"}, "agent"},
 		{"task and issue", api.SubmitRequest{Repo: "agent-task", Agent: "mock", Task: "x", Issue: 1}, "task"},
 		{"neither task nor issue", api.SubmitRequest{Repo: "agent-task", Agent: "mock"}, "task"},
 	}
@@ -298,7 +299,7 @@ func TestSubmitErrorTypes(t *testing.T) {
 			return controller.Outcome{}, nil
 		}, 1, 0)
 		stopped.Wait()
-		task, err := (&submitter{cfg: cfg, store: st, pool: stopped}).Submit(api.SubmitRequest{Repo: "agent-task", Agent: "mock", Task: "x"})
+		task, err := (&submitter{cfg: cfg, store: st, pool: stopped, secrets: s.secrets}).Submit(api.SubmitRequest{Repo: "agent-task", Agent: "mock", Task: "x"})
 		if err != nil || task.State != store.StateFailed || task.FailureReason != pool.ErrShuttingDown.Error() {
 			t.Fatalf("submit = (%+v, %v), want a failed task with reason %q", task, err, pool.ErrShuttingDown)
 		}

@@ -15,7 +15,7 @@ func TestOpenMigrates(t *testing.T) {
 	}
 	defer s.Close()
 
-	for _, table := range []string{"repos", "tasks", "task_events", "artifacts"} {
+	for _, table := range []string{"repos", "tasks", "task_events", "artifacts", "agents", "accounts", "agent_accounts", "imports"} {
 		var name string
 		if err := s.db.QueryRow(
 			`SELECT name FROM sqlite_master WHERE type='table' and name=?`, table,
@@ -28,8 +28,8 @@ func TestOpenMigrates(t *testing.T) {
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&count); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
-	if count != 2 {
-		t.Errorf("schema_migrations = %d, want 2", count)
+	if count != 3 {
+		t.Errorf("schema_migrations = %d, want 3", count)
 	}
 }
 
@@ -71,8 +71,8 @@ func TestMigrateIdempotent(t *testing.T) {
 	if err := s2.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&count); err != nil {
 		t.Fatalf("count: %v", err)
 	}
-	if count != 2 {
-		t.Errorf("after reopen migrations = %d, want 2", count)
+	if count != 3 {
+		t.Errorf("after reopen migrations = %d, want 3", count)
 	}
 }
 

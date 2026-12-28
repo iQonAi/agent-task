@@ -487,20 +487,20 @@ func TestCredStatus(t *testing.T) {
 	}
 }
 
-// TestConfigTokenRefs covers ref collection from config.yaml: repo refs
-// first (in config order), then agent refs (sorted by name), deduplicated.
+// TestConfigTokenRefs covers ref collection from config.yaml: repo refs in
+// config order, deduplicated, and no legacy agent refs.
 func TestConfigTokenRefs(t *testing.T) {
 	cfg := &config.Config{
 		Repos: []config.Repo{
 			{Name: "a", TokenRef: "gh-token-a"},
 			{Name: "b", TokenRef: "gh-token-b"},
+			{Name: "c", TokenRef: "gh-token-a"},
 		},
 		Agents: map[string]config.AgentConfig{
-			"zeta":  {TokenRef: "gh-token-a"}, // duplicate of a repo ref
 			"alpha": {TokenRef: "claude-oauth-token"},
 		},
 	}
-	want := []string{"gh-token-a", "gh-token-b", "claude-oauth-token"}
+	want := []string{"gh-token-a", "gh-token-b"}
 	got := configTokenRefs(cfg)
 	if len(got) != len(want) {
 		t.Fatalf("configTokenRefs() = %v, want %v", got, want)

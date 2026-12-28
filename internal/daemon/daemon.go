@@ -15,6 +15,7 @@ import (
 	"github.com/iQonAi/agent-task/internal/api"
 	"github.com/iQonAi/agent-task/internal/config"
 	"github.com/iQonAi/agent-task/internal/controller"
+	"github.com/iQonAi/agent-task/internal/creds"
 	"github.com/iQonAi/agent-task/internal/pool"
 	"github.com/iQonAi/agent-task/internal/repo"
 	"github.com/iQonAi/agent-task/internal/runner"
@@ -44,6 +45,14 @@ func Run(ctx context.Context, cfg *config.Config) error {
 	defer st.Close()
 
 	if err := seedRepos(st, cfg); err != nil {
+		return err
+	}
+
+	secrets, err := creds.NewDir(filepath.Join(cfg.DataDir, "secrets"))
+	if err != nil {
+		return err
+	}
+	if err := importConfigAgents(st, secrets, cfg.Agents); err != nil {
 		return err
 	}
 
@@ -100,14 +109,14 @@ func Run(ctx context.Context, cfg *config.Config) error {
 		return out, err
 	}
 	p := pool.New(ctx, runFn, cfg.Limits.MaxConcurrent, 128)
-	sub := &submitter{cfg: cfg, store: st, pool: p}
+	sub := &submitter{cfg: cfg, store: st, pool: p, secrets: secrets}
 
 	ln, err := listen(cfg.SocketPath)
 	if err != nil {
 		return err
 	}
 
-	srv := &http.Server{Handler: api.NewServer(st, sub).Handler()}
+	srv := &http.Server{Handler: api.NewServer(st, sub, secrets).Handler()}
 
 	// Serve blocks forever, so run it alongside and let either it or ctx end us.
 	// Buffered, so the goroutine can exit even if nobody reads the error.

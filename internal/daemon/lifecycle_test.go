@@ -29,16 +29,15 @@ func lifecycleDaemon(t *testing.T, st *store.Store, p *pool.Pool) (*submitter, *
 		DataDir: t.TempDir(),
 		Limits:  config.Limits{MaxConcurrent: 1, TaskTimeout: "30m"},
 		Repos:   []config.Repo{{Name: "agent-task", Owner: "iQonAi", Repo: "agent-task", DefaultBranch: "main", TokenRef: "gh"}},
-		Agents:  map[string]config.AgentConfig{"mock": {Auth: "api_key", TokenRef: "model"}},
 	}
-	sub := &submitter{cfg: cfg, store: st, pool: p}
+	sub := &submitter{cfg: cfg, store: st, pool: p, secrets: mockAccount(t, st)}
 
 	sock := filepath.Join(t.TempDir(), "d.sock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	srv := &http.Server{Handler: api.NewServer(st, sub).Handler()}
+	srv := &http.Server{Handler: api.NewServer(st, sub, sub.secrets).Handler()}
 	go srv.Serve(ln)
 	t.Cleanup(func() { srv.Close() })
 	return sub, client.New(sock)
@@ -251,8 +250,11 @@ func TestCancelBeforeEnqueue(t *testing.T) {
 		t.Fatalf("cancel = (%+v, %v), want cancelled before start", got, err)
 	}
 
-	ac := sub.cfg.Agents["mock"]
-	if err := sub.enqueue("t-gap", api.SubmitRequest{Repo: "agent-task", Agent: "mock", Task: "x"}, &sub.cfg.Repos[0], agent.Mock(), ac); err != nil {
+	acct, err := st.GetAccount(mockAccountName)
+	if err != nil {
+		t.Fatalf("get account: %v", err)
+	}
+	if err := sub.enqueue("t-gap", api.SubmitRequest{Repo: "agent-task", Agent: "mock", Task: "x"}, &sub.cfg.Repos[0], agent.Mock(), acct); err != nil {
 		t.Fatalf("enqueue: %v", err)
 	}
 	if found, _ := p.Cancel("t-gap"); found {
