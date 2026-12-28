@@ -3,6 +3,7 @@ package daemon
 import (
 	"errors"
 	"log/slog"
+	"os"
 	"sort"
 
 	"github.com/iQonAi/agent-task/internal/agent"
@@ -19,9 +20,15 @@ const configAgentsImport = "config-agents"
 // account secret is the LoadCredential secret of that name, copied into
 // secrets. An entry that cannot be imported (an unknown agent, a token_ref
 // that is not a valid account name, an auth the agent does not support, or
-// no LoadCredential secret) is skipped with a warning. After the first run
-// the store is the source of truth and later starts change nothing.
+// no LoadCredential secret) is skipped with a warning. The import is marked
+// done only when every entry was imported; until then each start tries
+// again. Outside systemd, when CREDENTIALS_DIRECTORY is unset, it does
+// nothing. Once marked done, the store is the source of truth and later
+// starts change nothing.
 func importConfigAgents(st *store.Store, secrets *creds.Dir, agents map[string]config.AgentConfig) error {
+	if os.Getenv("CREDENTIALS_DIRECTORY") == "" {
+		return nil
+	}
 	done, err := st.Imported(configAgentsImport)
 	if err != nil || done {
 		return err
@@ -33,6 +40,7 @@ func importConfigAgents(st *store.Store, secrets *creds.Dir, agents map[string]c
 	}
 	sort.Strings(keys)
 
+	complete := true
 	for _, key := range keys {
 		ac := agents[key]
 		name := key
@@ -42,6 +50,7 @@ func importConfigAgents(st *store.Store, secrets *creds.Dir, agents map[string]c
 		ag, err := agent.Lookup(name)
 		if err != nil {
 			slog.Warn("import config agents: skipped agent", "agent", key, "error", err)
+			complete = false
 			continue
 		}
 		if err := st.AddAgent(name); err != nil && !errors.Is(err, store.ErrExists) {
@@ -49,20 +58,27 @@ func importConfigAgents(st *store.Store, secrets *creds.Dir, agents map[string]c
 		}
 		if err := store.ValidateAccountName(ac.TokenRef); err != nil {
 			slog.Warn("import config agents: skipped account", "agent", name, "error", err)
+			complete = false
 			continue
 		}
 		if _, err := ag.EnvVar(agent.AuthMethod(ac.Auth)); err != nil {
 			slog.Warn("import config agents: skipped account", "agent", name, "account", ac.TokenRef, "error", err)
+			complete = false
 			continue
 		}
 		if err := importAccount(st, secrets, ac); err != nil {
 			slog.Warn("import config agents: skipped account", "agent", name, "account", ac.TokenRef, "error", err)
+			complete = false
 			continue
 		}
 		if err := st.Attach(name, ac.TokenRef); err != nil {
 			return err
 		}
 		slog.Info("import config agents: imported", "agent", name, "account", ac.TokenRef)
+	}
+	if !complete {
+		slog.Warn("import config agents: not every entry was imported; the next start tries again")
+		return nil
 	}
 	return st.MarkImported(configAgentsImport)
 }

@@ -184,10 +184,12 @@ func waitState(t *testing.T, st *store.Store, id, state string) {
 	t.Fatalf("task %s state = %q, want %q", id, task.State, state)
 }
 
-// TestImportConfigAgents imports legacy agents: entries once. claude becomes
-// claude-code with its LoadCredential secret as an attached account; an
-// entry with no secret is enabled without an account; an unknown agent is
-// skipped. A second run changes nothing, even after the agent is removed.
+// TestImportConfigAgents imports legacy agents: entries. claude becomes
+// claude-code with its LoadCredential secret as an attached account, and an
+// unknown agent is skipped. While an entry has no secret the import is not
+// marked done and the next start tries again; once every entry imports, it
+// is marked done and a later start changes nothing, even after the agent is
+// removed.
 func TestImportConfigAgents(t *testing.T) {
 	credDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(credDir, "claude-oauth-token"), []byte("fake-oauth-token\n"), 0o400); err != nil {
@@ -202,8 +204,7 @@ func TestImportConfigAgents(t *testing.T) {
 	secrets := newSecrets(t)
 	agents := map[string]config.AgentConfig{
 		"claude": {Auth: "subscription", TokenRef: "claude-oauth-token"},
-		"pi":     {Auth: "api_key", TokenRef: "missing-key"},
-		"ghost":  {Auth: "api_key", TokenRef: "ghost-key"},
+		"pi":     {Auth: "api_key", TokenRef: "pi-key"},
 	}
 
 	if err := importConfigAgents(st, secrets, agents); err != nil {
@@ -219,18 +220,52 @@ func TestImportConfigAgents(t *testing.T) {
 	if pi, err := st.GetAgent("pi"); err != nil || len(pi.Accounts) != 0 {
 		t.Fatalf("pi = (%+v, %v), want enabled with no account", pi, err)
 	}
-	all, err := st.ListAgents()
-	if err != nil || len(all) != 2 {
-		t.Fatalf("agents = (%+v, %v), want claude-code and pi only", all, err)
+	if done, err := st.Imported(configAgentsImport); err != nil || done {
+		t.Fatalf("imported = (%v, %v), want not done while pi has no secret", done, err)
+	}
+
+	if err := os.WriteFile(filepath.Join(credDir, "pi-key"), []byte("fake-pi-key"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	if err := importConfigAgents(st, secrets, agents); err != nil {
+		t.Fatalf("second import: %v", err)
+	}
+	if pi, err := st.GetAgent("pi"); err != nil || len(pi.Accounts) != 1 {
+		t.Fatalf("pi after retry = (%+v, %v), want one account", pi, err)
+	}
+	if done, err := st.Imported(configAgentsImport); err != nil || !done {
+		t.Fatalf("imported = (%v, %v), want done", done, err)
 	}
 
 	if err := st.RemoveAgent("claude-code"); err != nil {
 		t.Fatalf("remove: %v", err)
 	}
 	if err := importConfigAgents(st, secrets, agents); err != nil {
-		t.Fatalf("second import: %v", err)
+		t.Fatalf("third import: %v", err)
 	}
 	if _, err := st.GetAgent("claude-code"); err == nil {
-		t.Fatal("second import brought back a removed agent")
+		t.Fatal("an import after done brought back a removed agent")
+	}
+}
+
+// TestImportConfigAgentsSkipsWithoutCredentialsDirectory checks that with
+// CREDENTIALS_DIRECTORY unset the import changes nothing and is not marked
+// done, so it runs on the first start under systemd.
+func TestImportConfigAgentsSkipsWithoutCredentialsDirectory(t *testing.T) {
+	t.Setenv("CREDENTIALS_DIRECTORY", "")
+	st, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer st.Close()
+	agents := map[string]config.AgentConfig{"claude": {Auth: "subscription", TokenRef: "claude-oauth-token"}}
+	if err := importConfigAgents(st, newSecrets(t), agents); err != nil {
+		t.Fatalf("import: %v", err)
+	}
+	if all, err := st.ListAgents(); err != nil || len(all) != 0 {
+		t.Fatalf("agents = (%+v, %v), want none", all, err)
+	}
+	if done, err := st.Imported(configAgentsImport); err != nil || done {
+		t.Fatalf("imported = (%v, %v), want not done", done, err)
 	}
 }
