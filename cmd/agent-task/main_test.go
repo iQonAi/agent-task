@@ -365,15 +365,15 @@ func TestInFlightTaskIDs(t *testing.T) {
 			name: "running and created tasks are in flight",
 			client: fakeTaskLister{tasks: []store.Task{
 				{ID: "t1", State: store.StateRunning},
-				{ID: "t2", State: store.StateCreated},
-				{ID: "t3", State: store.StateCompleted},
+				{ID: "t2", State: store.StateQueued},
+				{ID: "t3", State: store.StateSucceeded},
 			}},
 			want: []string{"t1", "t2"},
 		},
 		{
 			name: "only terminal tasks is nothing in flight",
 			client: fakeTaskLister{tasks: []store.Task{
-				{ID: "t1", State: store.StateCompleted},
+				{ID: "t1", State: store.StateSucceeded},
 				{ID: "t2", State: store.StateFailed},
 				{ID: "t3", State: store.StateCancelled},
 			}},

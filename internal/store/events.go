@@ -7,8 +7,8 @@ import (
 
 // event types - the controlled vocabulary for the append-only audit trail
 const (
-	EventState    = "state"    // a lifecycle transition (Created->Running->Completed)
-	EventPhase    = "phase"    // an internal phase within Running
+	EventState    = "state"    // a lifecycle transition (queued->running->succeeded)
+	EventPhase    = "phase"    // an internal phase within running
 	EventSecurity = "security" // a security-relevant action (container launch / destroy, push, PR, cancel)
 )
 

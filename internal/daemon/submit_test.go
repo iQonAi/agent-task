@@ -37,12 +37,16 @@ func TestSubmitCreatesTaskAndEnqueues(t *testing.T) {
 	}
 	s := &submitter{cfg: cfg, store: st, pool: p}
 
-	id, err := s.Submit(api.SubmitRequest{Repo: "agent-task", Agent: "mock", Task: "do a thing"})
+	task, err := s.Submit(api.SubmitRequest{Repo: "agent-task", Agent: "mock", Task: "do a thing"})
 	if err != nil {
 		t.Fatalf("submit: %v", err)
 	}
+	id := task.ID
 
 	req := <-got
+	if task.State != store.StateQueued || task.FailureReason != "" {
+		t.Errorf("returned task = %+v, want queued with no reason", task)
+	}
 	if req.TaskID != id || req.RepoName != "agent-task" || req.Title != "do a thing" {
 		t.Errorf("enqueued req = %+v", req)
 	}
@@ -87,13 +91,13 @@ func TestRecoverInflight(t *testing.T) {
 		if err := st.CreateTask(store.NewTask{ID: tid, RepoID: id, Source: "task"}); err != nil {
 			t.Fatal(err)
 		}
-		if state != store.StateCreated {
-			_ = st.UpdateTaskState(tid, state)
+		if state != store.StateQueued {
+			_ = st.UpdateTaskState(tid, state, "")
 		}
 	}
 	mk("running", store.StateRunning)
-	mk("created", store.StateCreated)
-	mk("done", store.StateCompleted)
+	mk("created", store.StateQueued)
+	mk("done", store.StateSucceeded)
 
 	killer := &fakeKiller{}
 	if n := recoverInflight(context.Background(), st, killer); n != 2 {
@@ -101,7 +105,7 @@ func TestRecoverInflight(t *testing.T) {
 	}
 	tasks, _ := st.ListTasks()
 	for _, task := range tasks {
-		if task.ID == "done" && task.State != store.StateCompleted {
+		if task.ID == "done" && task.State != store.StateSucceeded {
 			t.Errorf("terminal task was touched: %s", task.State)
 		}
 		if (task.ID == "running" || task.ID == "created") && task.State != store.StateFailed {
@@ -146,7 +150,7 @@ func TestRecoverInflightDestroyFailure(t *testing.T) {
 	if err := st.CreateTask(store.NewTask{ID: "stuck", RepoID: repos[0].ID, Source: "task"}); err != nil {
 		t.Fatal(err)
 	}
-	_ = st.UpdateTaskState("stuck", store.StateRunning)
+	_ = st.UpdateTaskState("stuck", store.StateRunning, "")
 
 	killer := &fakeKiller{err: fmt.Errorf("podman unavailable")}
 	if n := recoverInflight(context.Background(), st, killer); n != 1 {
@@ -164,7 +168,7 @@ func TestRecoverInflightDestroyFailure(t *testing.T) {
 	}
 }
 
-// Cancelling a task that is still queued records Created->Cancelled: nothing
+// Cancelling a task that is still queued records queued->cancelled: nothing
 // else will, since the pool never runs it.
 func TestCancelQueuedRecordsCancelled(t *testing.T) {
 	t.Setenv("CREDENTIALS_DIRECTORY", "")
@@ -197,36 +201,35 @@ func TestCancelQueuedRecordsCancelled(t *testing.T) {
 		t.Fatalf("submit 1: %v", err)
 	}
 	<-started
-	queuedID, err := s.Submit(api.SubmitRequest{Repo: "agent-task", Agent: "mock", Task: "stay queued"})
+	queued, err := s.Submit(api.SubmitRequest{Repo: "agent-task", Agent: "mock", Task: "stay queued"})
 	if err != nil {
 		t.Fatalf("submit 2: %v", err)
 	}
+	queuedID := queued.ID
 
-	if err := s.Cancel(queuedID); err != nil {
+	cancelled, err := s.Cancel(queuedID)
+	if err != nil {
 		t.Fatalf("cancel queued: %v", err)
 	}
-
-	tasks, _ := st.ListTasks()
-	for _, task := range tasks {
-		if task.ID == queuedID && task.State != store.StateCancelled {
-			t.Errorf("queued task state = %q, want Cancelled", task.State)
-		}
+	if cancelled.State != store.StateCancelled || cancelled.FailureReason != "cancelled before start" {
+		t.Errorf("cancel returned %+v, want cancelled before start", cancelled)
 	}
 	events, _ := st.ListEvents(queuedID)
 	found := false
 	for _, e := range events {
-		if e.Type == store.EventState && e.Message == "Created->Cancelled: cancelled before start" {
+		if e.Type == store.EventState && e.Message == "queued->cancelled: cancelled before start" {
 			found = true
 		}
 	}
 	if !found {
-		t.Errorf("no Created->Cancelled event for %s: %+v", queuedID, events)
+		t.Errorf("no queued->cancelled event for %s: %+v", queuedID, events)
 	}
 }
 
-// TestSubmitErrorTypes drives the real submitter and checks the error types
-// the API maps to exit codes: bad input is *api.ValidationError naming the
-// field at fault, and a full or stopping pool is *api.UnavailableError.
+// TestSubmitErrorTypes drives the real submitter: bad input is an
+// *api.ValidationError naming the field at fault, and a full or stopping
+// pool is no error but a saved task that is failed with the pool's error as
+// its reason.
 func TestSubmitErrorTypes(t *testing.T) {
 	t.Setenv("CREDENTIALS_DIRECTORY", "")
 
@@ -282,10 +285,9 @@ func TestSubmitErrorTypes(t *testing.T) {
 		if _, err := s.Submit(api.SubmitRequest{Repo: "agent-task", Agent: "mock", Task: "fill the queue"}); err != nil {
 			t.Fatalf("submit 2: %v", err)
 		}
-		_, err := s.Submit(api.SubmitRequest{Repo: "agent-task", Agent: "mock", Task: "no room"})
-		var ue *api.UnavailableError
-		if !errors.As(err, &ue) || !errors.Is(err, pool.ErrQueueFull) {
-			t.Fatalf("err = %v, want *api.UnavailableError wrapping pool.ErrQueueFull", err)
+		task, err := s.Submit(api.SubmitRequest{Repo: "agent-task", Agent: "mock", Task: "no room"})
+		if err != nil || task.State != store.StateFailed || task.FailureReason != pool.ErrQueueFull.Error() {
+			t.Fatalf("submit = (%+v, %v), want a failed task with reason %q", task, err, pool.ErrQueueFull)
 		}
 	})
 
@@ -296,10 +298,9 @@ func TestSubmitErrorTypes(t *testing.T) {
 			return controller.Outcome{}, nil
 		}, 1, 0)
 		stopped.Wait()
-		_, err := (&submitter{cfg: cfg, store: st, pool: stopped}).Submit(api.SubmitRequest{Repo: "agent-task", Agent: "mock", Task: "x"})
-		var ue *api.UnavailableError
-		if !errors.As(err, &ue) || !errors.Is(err, pool.ErrShuttingDown) {
-			t.Fatalf("err = %v, want *api.UnavailableError wrapping pool.ErrShuttingDown", err)
+		task, err := (&submitter{cfg: cfg, store: st, pool: stopped}).Submit(api.SubmitRequest{Repo: "agent-task", Agent: "mock", Task: "x"})
+		if err != nil || task.State != store.StateFailed || task.FailureReason != pool.ErrShuttingDown.Error() {
+			t.Fatalf("submit = (%+v, %v), want a failed task with reason %q", task, err, pool.ErrShuttingDown)
 		}
 	})
 }

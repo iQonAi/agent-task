@@ -21,16 +21,11 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/iQonAi/agent-task/internal/agent"
 	"github.com/iQonAi/agent-task/internal/client"
 	"github.com/iQonAi/agent-task/internal/config"
-	"github.com/iQonAi/agent-task/internal/controller"
 	"github.com/iQonAi/agent-task/internal/creds"
 	"github.com/iQonAi/agent-task/internal/daemon"
 	"github.com/iQonAi/agent-task/internal/github"
-	"github.com/iQonAi/agent-task/internal/prompt"
-	"github.com/iQonAi/agent-task/internal/repo"
-	"github.com/iQonAi/agent-task/internal/runner"
 	"github.com/iQonAi/agent-task/internal/store"
 	"github.com/iQonAi/agent-task/internal/unitfile"
 )
@@ -77,12 +72,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		err = runLs(o, rest[1:])
 	case "run":
 		err = runRun(o, rest[1:])
-	case "submit":
-		err = runSubmit(o, rest[1:])
 	case "cancel":
 		err = runCancel(o, rest[1:])
 	case "status":
 		err = runStatus(o, rest[1:])
+	case "events":
+		err = runEvents(o, rest[1:])
 	default:
 		if o.human {
 			usage(stderr)
@@ -119,7 +114,7 @@ func usage(w io.Writer) {
 
 Output is JSON by default; add --human anywhere (before any --) for readable
 text. --human is reserved: no command uses it for anything else.
-Exit codes: 0 worked, 1 task or check failed, 2 bad input, 3 daemon unreachable, 4 cancelled or timed out, 5 internal error.
+Exit codes: 0 worked, 1 task or check failed, 2 bad input or unknown task, 3 daemon unreachable, 4 cancelled or timed out, 5 internal error.
 
 usage:
 	agent-task serve [--config PATH]	start the daemon (Unix socket)
@@ -130,10 +125,10 @@ usage:
 	agent-task creds set REF [--from-file PATH] [--force]	write a credential and wire it into the systemd unit
 	agent-task creds list [--config PATH]	show configured credential refs and their status
 	agent-task ls [--socket PATH]	list tasks
-	agent-task run --task TEXT --repo-url URL [--agent claude]	run an agent task locally (M3)
-	agent-task submit --repo NAME --agent NAME (--task TEXT | --issue N)	queue a task on the daemon
-	agent-task cancel ID [--socket PATH]	cancel a running task
-	agent-task status ID [--socket PATH]	show a task's state + events
+	agent-task run --repo NAME [--agent claude] (--task TEXT | --issue N) [--socket PATH]	queue a task on the daemon and print it
+	agent-task status ID [--socket PATH]	show a task's state
+	agent-task events ID [--socket PATH]	show a task's audit events
+	agent-task cancel ID [--socket PATH]	cancel a queued or running task
 `)
 }
 
@@ -171,9 +166,11 @@ func parseGitHubRef(s string) (owner, repo string, err error) {
 	return m[1], m[2], nil
 }
 
-// runSubmit queues a task on the daemon over the socket.
-func runSubmit(o *output, args []string) error {
-	fs := newFlagSet("submit")
+// runRun saves a task on the daemon and prints it at once; the task runs in
+// the background. A task the daemon could not queue or start comes back
+// failed, and run exits as status does for it.
+func runRun(o *output, args []string) error {
+	fs := newFlagSet("run")
 	socket := fs.String("socket", config.DefaultSocketPath, "daemon socket path")
 	repoName := fs.String("repo", "", "registered repo name")
 	agentName := fs.String("agent", "claude", "agent adapter: claude|pi|mock")
@@ -188,17 +185,17 @@ func runSubmit(o *output, args []string) error {
 	if (*taskText == "") == (*issueNum == 0) {
 		return badInput("task", "exactly one of --task or --issue is required")
 	}
-	id, err := client.New(*socket).Submit(*repoName, *agentName, *taskText, *issueNum)
+	task, err := client.New(*socket).Submit(*repoName, *agentName, *taskText, *issueNum)
 	if err != nil {
 		return err
 	}
-	return o.emit(map[string]string{"task_id": id}, func(w io.Writer) error {
-		_, err := fmt.Fprintln(w, id)
+	if err := o.emit(task, func(w io.Writer) error { return writeTask(w, task) }); err != nil {
 		return err
-	})
+	}
+	return outcomeError(task)
 }
 
-// runCancel cancels a running task by id.
+// runCancel cancels a queued or running task by id and prints the task.
 func runCancel(o *output, args []string) error {
 	fs := newFlagSet("cancel")
 	socket := fs.String("socket", config.DefaultSocketPath, "daemon socket path")
@@ -208,17 +205,15 @@ func runCancel(o *output, args []string) error {
 	if fs.NArg() != 1 || fs.Arg(0) == "" {
 		return badInput("id", "usage: agent-task cancel <id>")
 	}
-	id := fs.Arg(0)
-	if err := client.New(*socket).Cancel(id); err != nil {
+	task, err := client.New(*socket).Cancel(fs.Arg(0))
+	if err != nil {
 		return err
 	}
-	return o.emit(map[string]string{"task_id": id, "status": "cancelling"}, func(w io.Writer) error {
-		_, err := fmt.Fprintln(w, "cancelling", id)
-		return err
-	})
+	return o.emit(task, func(w io.Writer) error { return writeTask(w, task) })
 }
 
-// runStatus shows a task's state and audit events.
+// runStatus prints a task. Its exit code says how the task ended; see
+// outcomeError.
 func runStatus(o *output, args []string) error {
 	fs := newFlagSet("status")
 	socket := fs.String("socket", config.DefaultSocketPath, "daemon socket path")
@@ -228,273 +223,67 @@ func runStatus(o *output, args []string) error {
 	if fs.NArg() != 1 || fs.Arg(0) == "" {
 		return badInput("id", "usage: agent-task status <id>")
 	}
-	st, err := client.New(*socket).Status(fs.Arg(0))
+	task, err := client.New(*socket).Task(fs.Arg(0))
 	if err != nil {
 		return err
 	}
-	return o.emit(st, func(w io.Writer) error {
-		fmt.Fprintf(w, "id:     %s\nstate:  %s\nsource: %s\n\nevents:\n", st.Task.ID, st.Task.State, st.Task.Source)
-		for _, e := range st.Events {
-			fmt.Fprintf(w, "  %s  %-8s %s\n", e.TS.Format(time.RFC3339), e.Type, e.Message)
+	if err := o.emit(task, func(w io.Writer) error { return writeTask(w, task) }); err != nil {
+		return err
+	}
+	return outcomeError(task)
+}
+
+// runEvents prints a task's audit events, oldest first.
+func runEvents(o *output, args []string) error {
+	fs := newFlagSet("events")
+	socket := fs.String("socket", config.DefaultSocketPath, "daemon socket path")
+	if err := o.parseFlags(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 || fs.Arg(0) == "" {
+		return badInput("id", "usage: agent-task events <id>")
+	}
+	events, err := client.New(*socket).Events(fs.Arg(0))
+	if err != nil {
+		return err
+	}
+	return o.emit(events, func(w io.Writer) error {
+		for _, e := range events {
+			fmt.Fprintf(w, "%s  %-8s %s\n", e.TS.Format(time.RFC3339), e.Type, e.Message)
 		}
 		return nil
 	})
 }
 
-// printRun writes the run command's result: the task id and its outcome.
-func printRun(o *output, taskID string, out controller.Outcome) error {
-	if out.Artifacts == nil {
-		out.Artifacts = []controller.Artifact{}
-	}
-	result := struct {
-		TaskID string `json:"task_id"`
-		controller.Outcome
-	}{taskID, out}
-	return o.emit(result, func(w io.Writer) error {
-		fmt.Fprintf(w, "state:    %s\ncommits:  %d\nexit:     %d\n", out.State, out.Commits, out.ExitCode)
-		fmt.Fprintf(w, "branch:   %s\nworktree: %s\n", out.Branch, out.Worktree)
-		if out.PRURL != "" {
-			fmt.Fprintf(w, "pr:       %s\n", out.PRURL)
-		}
-		for _, a := range out.Artifacts {
-			fmt.Fprintf(w, "artifact: %-10s %s\n", a.Kind, a.Path)
-		}
-		return nil
-	})
-}
-
-// runRun executes a single agent task end-to-end (M3). Standalone, in-process;
-// the daemon/worker-pool path is M5.
-func runRun(o *output, args []string) error {
-	fs := newFlagSet("run")
-	configPath := fs.String("config", defaultConfigPath, "path to config.yaml")
-	repoName := fs.String("repo", "", "registered repo name (from config); or use --repo-url")
-	repoURL := fs.String("repo-url", "", "source repo URL (file:// or https://); overrides the registry")
-	defaultBranch := fs.String("default-branch", "", "default branch (default: registry value or 'main')")
-	taskText := fs.String("task", "", "free-form task text (or use --issue)")
-	issueNum := fs.Int("issue", 0, "GitHub issue number to render into the prompt (needs --repo + token)")
-	agentName := fs.String("agent", "claude", "agent adapter: claude|pi|mock")
-	authStr := fs.String("auth", "subscription", "auth method: subscription|api_key")
-	tokenFile := fs.String("model-token-file", "", "file holding the model token; else inherit the agent's env var")
-	ghTokenFile := fs.String("github-token-file", "", "file holding the repo-scoped GitHub token; else inherit GH_TOKEN")
-	image := fs.String("image", "localhost/agent-task-base:dev", "agent base image")
-	podman := fs.String("podman", "podman", "podman command, e.g. 'sudo -u agentbox /usr/local/sbin/agentbox-podman'")
-	dataDir := fs.String("data-dir", "", "mirror cache dir (default: config data_dir)")
-	workDir := fs.String("work-dir", "", "scratch dir for this run (default: a fresh temp dir)")
-	if err := o.parseFlagsOnly(fs, args); err != nil {
-		return err
-	}
-
-	if *taskText == "" && *issueNum == 0 {
-		return badInput("task", "one of --task or --issue is required")
-	}
-	if *taskText != "" && *issueNum != 0 {
-		return badInput("task", "--task and --issue are mutually exclusive")
-	}
-	if *repoURL == "" && *repoName == "" {
-		return badInput("repo", "one of --repo or --repo-url is required")
-	}
-
-	rName, rURL, rBranch := *repoName, *repoURL, *defaultBranch
-	rOwner, rRepo, rTokenRef := "", "", ""
-	if *repoName != "" && *repoURL == "" {
-		cfg, err := loadConfig(*configPath)
-		if err != nil {
-			return err
-		}
-		var found *config.Repo
-		for i := range cfg.Repos {
-			if cfg.Repos[i].Name == *repoName {
-				found = &cfg.Repos[i]
-				break
-			}
-		}
-		if found == nil {
-			return badInput("repo", "repo %q is not in the registry", *repoName)
-		}
-		rURL = fmt.Sprintf("https://github.com/%s/%s.git", found.Owner, found.Repo)
-		rOwner, rRepo, rTokenRef = found.Owner, found.Repo, found.TokenRef
-		if rBranch == "" {
-			rBranch = found.DefaultBranch
-		}
-	}
-	if rName == "" {
-		rName = "task-repo"
-	}
-	if rBranch == "" {
-		rBranch = "main"
-	}
-
-	// The repo-scoped GitHub token (D3): from a file, else inherit GH_TOKEN. Used
-	// host-only for the private clone, push, PR, and issue fetch.
-	ghToken := os.Getenv("GH_TOKEN")
-	if *ghTokenFile != "" {
-		b, err := os.ReadFile(*ghTokenFile)
-		if err != nil {
-			return badInput("github-token-file", "read github token: %v", err)
-		}
-		ghToken = strings.TrimSpace(string(b))
-	}
-	if *issueNum > 0 && (ghToken == "" || rOwner == "") {
-		return badInput("issue", "--issue needs a GitHub token (--github-token-file/GH_TOKEN) and --repo")
-	}
-
-	ag, err := agent.Lookup(*agentName)
-	if err != nil {
-		return badInput("agent", "%v", err)
-	}
-	envVar, err := ag.EnvVar(agent.AuthMethod(*authStr))
-	if err != nil {
-		return badInput("auth", "%v", err)
-	}
-
-	authValue := os.Getenv(envVar)
-	if *tokenFile != "" {
-		b, err := os.ReadFile(*tokenFile)
-		if err != nil {
-			return badInput("model-token-file", "read model token: %v", err)
-		}
-		authValue = strings.TrimSpace(string(b))
-	}
-
-	wd := *workDir
-	if wd == "" {
-		if wd, err = os.MkdirTemp("", "agent-run-"); err != nil {
-			return err
-		}
-	}
-	// The container runs as agentbox (a different uid), so it must read the
-	// source/prompt and write the out dir. M3 uses world-accessible scratch
-	// dirs; M5 replaces this with a shared group (see the runbook).
-	for _, d := range []string{wd, filepath.Join(wd, "out")} {
-		if err := os.MkdirAll(d, 0o777); err != nil {
-			return badInput("work-dir", "%v", err)
-		}
-		if err := os.Chmod(d, 0o777); err != nil {
-			return err
-		}
-	}
-	dd := *dataDir
-	if dd == "" {
-		if cfg, err := config.Load(*configPath); err == nil {
-			dd = cfg.DataDir
-		} else {
-			dd = wd
-		}
-	}
-
-	deps := controller.Deps{
-		Repo:   repo.NewManager(dd),
-		Runner: runner.NewPodmanRunner(strings.Fields(*podman), nil),
-		Image:  *image,
-	}
-	req := controller.Request{
-		TaskID:        fmt.Sprintf("t%d", time.Now().UnixNano()),
-		Title:         *taskText, // "" for --issue; the controller uses the issue title
-		RepoName:      rName,
-		RepoURL:       rURL,
-		Owner:         rOwner,
-		Repo:          rRepo,
-		DefaultBranch: rBranch,
-		IssueNumber:   *issueNum,
-		GitHubToken:   ghToken,
-		Prompt:        prompt.Input{Task: *taskText},
-		Agent:         ag,
-		AuthMethod:    agent.AuthMethod(*authStr),
-		AuthValue:     authValue,
-		WorkDir:       wd,
-		Limits:        controller.Limits{CPUs: "2", MemoryMB: 2048, PidsLimit: 256, Timeout: 30 * time.Minute},
-	}
-
-	// The deadline covers the whole task, matching the daemon path: a wedged
-	// git/gh call is bounded too, not just the container run.
-	runCtx, cancelRun := context.WithTimeout(context.Background(), 30*time.Minute)
-	defer cancelRun()
-	out, err := controller.Run(runCtx, deps, req)
-	if err != nil {
-		return err
-	}
-
-	if err := printRun(o, req.TaskID, out); err != nil {
-		return err
-	}
-
-	repoRow := store.Repo{Name: rName, Owner: rOwner, Repo: rRepo, DefaultBranch: rBranch, TokenRef: rTokenRef}
-	if err := indexRun(dd, repoRow, req.TaskID, *agentName, out); err != nil {
-		return indexFailed(req.TaskID, err)
-	}
-
-	return outcomeError(out)
-}
-
-// outcomeError returns nil for a Completed task. A task that was cancelled
-// or timed out returns an exitError with exit 4; any other end returns one
-// with exit 1, task_failed.
-func outcomeError(out controller.Outcome) error {
-	if out.State == controller.StateCompleted {
-		return nil
-	}
-	msg := fmt.Sprintf("task did not complete (state=%s, exit=%d)", out.State, out.ExitCode)
-	if out.Error != "" {
-		msg += ": " + out.Error
-	}
-	e := &exitError{exit: exitFailed, code: "task_failed", err: errors.New(msg)}
-	switch {
-	case out.State == controller.StateCancelled:
-		e.exit, e.code = exitStopped, "task_cancelled"
-	case out.State == controller.StateFailed && out.Error == controller.ReasonTimeout:
-		e.exit, e.code = exitStopped, "task_timed_out"
-	}
-	return e
-}
-
-// indexRun records a finished run, its repo and its artifacts in the store
-// under dataDir, the same database the daemon and ls use.
-func indexRun(dataDir string, repoRow store.Repo, taskID, agentName string, out controller.Outcome) error {
-	st, err := store.Open(filepath.Join(dataDir, "agent-task.db"))
-	if err != nil {
-		return err
-	}
-	defer st.Close()
-	if err := st.UpsertRepo(repoRow); err != nil {
-		return err
-	}
-	repos, err := st.ListRepos()
-	if err != nil {
-		return err
-	}
-	var repoID int64
-	for _, r := range repos {
-		if r.Name == repoRow.Name {
-			repoID = r.ID
-			break
-		}
-	}
-	if err := st.CreateTask(store.NewTask{
-		ID: taskID, RepoID: repoID, Source: "manual", Agent: agentName,
-		Branch: out.Branch, HostWorktree: out.Worktree,
-	}); err != nil {
-		return err
-	}
-	if err := st.UpdateTaskState(taskID, out.State); err != nil {
-		return err
-	}
-	for _, a := range out.Artifacts {
-		if err := st.InsertArtifact(taskID, a.Kind, a.Path); err != nil {
-			return err
-		}
-	}
-	if out.PRURL != "" {
-		return st.SetTaskPRURL(taskID, out.PRURL)
+// writeTask writes the readable form of a task to w.
+func writeTask(w io.Writer, t store.Task) error {
+	fmt.Fprintf(w, "id:     %s\nstate:  %s\nsource: %s\n", t.ID, t.State, t.Source)
+	if t.FailureReason != "" {
+		fmt.Fprintf(w, "reason: %s\n", t.FailureReason)
 	}
 	return nil
 }
 
-// indexFailed returns run's error for a task that ran but was not recorded in
-// the store; running it again may open a second pull request.
-func indexFailed(taskID string, err error) error {
-	return &exitError{exit: exitInternal, code: "index_failed",
-		err: fmt.Errorf("task %s ran but could not be recorded in the store; do not run it again: %w", taskID, err)}
+// outcomeError returns nil for a queued, running or succeeded task. A task
+// that was cancelled or timed out returns an exitError with exit 4; any
+// other end returns one with exit 1, task_failed.
+func outcomeError(t store.Task) error {
+	switch t.State {
+	case store.StateQueued, store.StateRunning, store.StateSucceeded:
+		return nil
+	}
+	msg := fmt.Sprintf("task %s did not succeed (state=%s)", t.ID, t.State)
+	if t.FailureReason != "" {
+		msg += ": " + t.FailureReason
+	}
+	e := &exitError{exit: exitFailed, code: "task_failed", err: errors.New(msg)}
+	switch t.State {
+	case store.StateCancelled:
+		e.exit, e.code = exitStopped, "task_cancelled"
+	case store.StateTimedOut:
+		e.exit, e.code = exitStopped, "task_timed_out"
+	}
+	return e
 }
 
 // runServe parses the serve flags and runs the daemon until SIGINT/SIGTERM.
@@ -1060,7 +849,7 @@ type taskLister interface {
 	Tasks() ([]store.Task, error)
 }
 
-// inFlightTaskIDs returns the IDs of non-terminal (Created or Running)
+// inFlightTaskIDs returns the IDs of non-terminal (queued or running)
 // tasks, plus the raw error from Tasks() (nil on success). It does not
 // decide what an error means -- restartBlockReason does that, since
 // "daemon not listening at all" and "daemon up but not responding" call for
@@ -1072,7 +861,7 @@ func inFlightTaskIDs(c taskLister) ([]string, error) {
 	}
 	var ids []string
 	for _, t := range tasks {
-		if t.State == store.StateCreated || t.State == store.StateRunning {
+		if t.State == store.StateQueued || t.State == store.StateRunning {
 			ids = append(ids, t.ID)
 		}
 	}

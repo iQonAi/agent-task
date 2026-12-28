@@ -56,7 +56,7 @@ func TestSweepRemovesTerminalWorktree(t *testing.T) {
 	if err := s.CreateTask(store.NewTask{ID: "task-done", RepoID: id, Source: "manual", Agent: "claude", Branch: branch, HostWorktree: wt.Path}); err != nil {
 		t.Fatalf("create task: %v", err)
 	}
-	if err := s.UpdateTaskState("task-done", store.StateCompleted); err != nil {
+	if err := s.UpdateTaskState("task-done", store.StateSucceeded, ""); err != nil {
 		t.Fatalf("state: %v", err)
 	}
 
@@ -90,7 +90,7 @@ func TestSweepLeavesLiveTask(t *testing.T) {
 	if err := s.CreateTask(store.NewTask{ID: "task-live", RepoID: id, Source: "manual", Branch: branch, HostWorktree: wt.Path}); err != nil {
 		t.Fatalf("create task: %v", err)
 	}
-	if err := s.UpdateTaskState("task-live", store.StateRunning); err != nil {
+	if err := s.UpdateTaskState("task-live", store.StateRunning, ""); err != nil {
 		t.Fatalf("state: %v", err)
 	}
 

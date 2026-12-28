@@ -86,15 +86,15 @@ func Run(ctx context.Context, cfg *config.Config) error {
 		out, err := controller.Run(runCtx, deps, req)
 		if err != nil {
 			// A pipeline error (not a terminal Outcome) must not leave the task
-			// stuck in Running: record its terminal state and log the reason.
-			// The task context decides it (§7.4): cancel -> Cancelled, timeout
-			// or shutdown -> Failed; otherwise Failed with the error.
+			// stuck in running: record its terminal state and log the reason.
+			// The task context decides it (§7.4): cancel -> cancelled, timeout
+			// -> timed_out, shutdown -> failed; otherwise failed with the error.
 			state, reason, ok := controller.ContextOutcome(runCtx)
 			if !ok {
 				state, reason = store.StateFailed, err.Error()
 			}
 			slog.Error("task pipeline error", "task", req.TaskID, "error", err)
-			_ = st.UpdateTaskState(req.TaskID, state)
+			_ = st.UpdateTaskState(req.TaskID, state, reason)
 			_ = st.InsertEvent(req.TaskID, store.EventState, "->"+state+": "+reason)
 		}
 		return out, err
@@ -165,9 +165,9 @@ func recoverInflight(ctx context.Context, st *store.Store, killer containerKille
 	}
 	n := 0
 	for _, t := range tasks {
-		if t.State == store.StateCreated || t.State == store.StateRunning {
-			_ = st.UpdateTaskState(t.ID, store.StateFailed)
-			_ = st.InsertEvent(t.ID, store.EventState, "->Failed: interrupted by daemon restart")
+		if t.State == store.StateQueued || t.State == store.StateRunning {
+			_ = st.UpdateTaskState(t.ID, store.StateFailed, "interrupted by daemon restart")
+			_ = st.InsertEvent(t.ID, store.EventState, "->failed: interrupted by daemon restart")
 			if err := killer.Destroy(ctx, t.ID); err != nil {
 				slog.Warn("recover: remove container", "task", t.ID, "error", err)
 			} else {

@@ -14,8 +14,9 @@ Notion and Linear.
 
 ## How it works
 
-1. You submit a task: a GitHub issue number or free-form text, against a repo
-   registered in `config.yaml`.
+1. You run a task: a GitHub issue number or free-form text, against a repo
+   registered in `config.yaml`. The daemon saves it and hands it back at once;
+   the work happens in the background.
 2. The daemon fetches the repo, creates a feature branch
    (`agent/<agent>/<slug>-<shortid>`), and copies a snapshot of the source
    into a disposable rootless-Podman container — the container never sees the
@@ -35,8 +36,7 @@ Notion and Linear.
 - The **agent base image** built from `images/base/Dockerfile` (Node/TS + Bun,
   Go, Python 3, and the agent CLIs) — see `images/README.md`
 - A GitHub **personal access token** (repo-scoped) if you want issue fetch,
-  push, and PR creation; not required to just run an agent locally against a
-  file:// repo
+  push, and PR creation
 - A model credential for whichever agent you run: `CLAUDE_CODE_OAUTH_TOKEN`
   or `ANTHROPIC_API_KEY` for Claude Code; `ANTHROPIC_API_KEY` for Pi
 
@@ -143,28 +143,42 @@ agent-task serve --config /etc/agent-task/config.yaml
 
 From another shell on the same host (the daemon listens on a Unix socket only —
 no TCP; for remote use, SSH to the host over Tailscale and run the CLI there,
-per the runbook), submit and track tasks:
+per the runbook), run and track tasks:
 
 ```bash
 # list repos registered in the config
 agent-task repos
 
 # queue a task against a GitHub issue
-agent-task submit --repo agent-task --agent claude --issue 40
-# -> prints {"task_id":"..."}
+agent-task run --repo agent-task --agent claude --issue 40
+# -> prints the task at once: {"id":"...","state":"queued",...}
 
 # or queue free-form work instead of an issue
-agent-task submit --repo agent-task --agent claude --task "Add a --verbose flag to ls"
+agent-task run --repo agent-task --agent claude --task "Add a --verbose flag to ls"
 
 # list tasks
 agent-task ls
 
-# show a task's state and event log
+# show a task's state, and why it failed if it did
 agent-task status <task-id>
 
-# cancel a running task
+# show a task's audit events (state changes, phases, container and PR actions)
+agent-task events <task-id>
+
+# cancel a queued or running task
 agent-task cancel <task-id>
 ```
+
+`run` checks the agent and the repo, saves the task, and prints it. The
+daemon then queues and runs it in the background. If the daemon cannot queue
+or start the task (for example, the queue is full), the task ends `failed`
+and its `failure_reason` says why; `run` itself does not fail.
+
+A task is in one of these states: `queued` (saved, waiting for a worker),
+`running`, or one of the final states `succeeded`, `failed`, `cancelled` and
+`timed_out` (it ran longer than `limits.task_timeout`). A task that did not
+succeed has a `failure_reason`. `cancel` prints the task; cancelling a task
+that has already ended is an error with code `conflict`.
 
 Every command prints JSON on stdout by default, so a script or agent can
 parse it; add `--human` anywhere on the command line (before any `--`) for
@@ -178,55 +192,24 @@ stderr (`field` is optional); with `--human` it prints one
 | Exit | Meaning | Error codes |
 | ---- | ------- | ----------- |
 | `0` | worked | |
-| `1` | `run`: the task failed; `repos doctor`: a check failed (stdout lists which) | `task_failed`, `checks_failed` |
-| `2` | bad input: a bad flag or argument, or the daemon rejected the request (3xx or 4xx) | `bad_input`, `not_found`, `method_not_allowed` |
+| `1` | `status` or `run`: the task failed; `repos doctor`: a check failed (stdout lists which) | `task_failed`, `checks_failed` |
+| `2` | bad input: a bad flag or argument, an unknown task ID, or the daemon rejected the request (3xx or 4xx) | `bad_input`, `not_found`, `conflict`, `method_not_allowed` |
 | `3` | the daemon socket could not be reached, or the user has no permission on it | `daemon_unreachable` |
-| `4` | `run`: the task was cancelled or timed out | `task_cancelled`, `task_timed_out` |
-| `5` | internal error, including a daemon 5xx answer. `unavailable`: the queue is full or the daemon is stopping; retry later. `index_failed`: the task ran but was not recorded; do not run it again. `internal`: a bug or a host problem | `unavailable`, `index_failed`, `internal` |
+| `4` | `status` or `run`: the task was cancelled or timed out | `task_cancelled`, `task_timed_out` |
+| `5` | internal error, including a daemon 5xx answer. `unavailable`: the daemon cannot take requests. `internal`: a bug or a host problem | `unavailable`, `internal` |
 
-`run` prints its result JSON on stdout for exits 0, 1 and 4, and for exit 5 with `index_failed`.
+`status` and `run` print the task JSON on stdout for exits 0, 1 and 4. A
+queued, running or succeeded task exits 0.
 
 `creds set` exits 0 when it writes the credential but skips the daemon
 restart (tasks are running, or the check was inconclusive). Its JSON then has
 `"restart":{"status":"skipped","reason":"..."}`; rerun with `--force` or
 restart the daemon by hand.
 
-The client commands (`repos`, `ls`, `submit`, `status`, `cancel`) accept
-`--socket PATH` to point at a non-default socket (default:
+The client commands (`repos`, `ls`, `run`, `status`, `events`, `cancel`)
+accept `--socket PATH` to point at a non-default socket (default:
 `/run/agent-task/agent-task.sock`); `serve` takes its socket from the
-config's `socket_path`, and `run` uses no socket at all.
-
-### Standalone (`run`, no daemon)
-
-`agent-task run` executes a single task in-process, without a daemon —
-useful for local testing against a `file://` repo or iterating on an agent
-adapter:
-
-```bash
-agent-task run \
-  --repo-url file:///path/to/local/repo \
-  --task "Fix the typo in the README" \
-  --agent claude \
-  --auth subscription \
-  --model-token-file /path/to/claude-oauth-token
-```
-
-Or against a registered repo, fetching the prompt from a GitHub issue
-(needs a GitHub token, from `--github-token-file` or the `GH_TOKEN` env var):
-
-```bash
-agent-task run --config /etc/agent-task/config.yaml \
-  --repo agent-task --issue 40 --agent claude \
-  --github-token-file /path/to/gh-token
-```
-
-If `--model-token-file`/`--github-token-file` are omitted, the token is read
-from the agent's usual environment variable (e.g. `CLAUDE_CODE_OAUTH_TOKEN`,
-`ANTHROPIC_API_KEY`) or `GH_TOKEN`.
-
-`run` prints the outcome (state, commit count, exit code, branch, worktree,
-PR URL if one was opened, and artifact paths) and indexes the task in the
-same SQLite store the daemon uses, so it shows up in `agent-task ls`.
+config's `socket_path`.
 
 Run `agent-task` with no arguments for the full command summary.
 

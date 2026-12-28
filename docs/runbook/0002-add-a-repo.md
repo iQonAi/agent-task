@@ -35,7 +35,7 @@ Flags:
 
 | Flag               | Required | Default                     | Notes                                                        |
 | ------------------ | -------- | ---------------------------- | ------------------------------------------------------------- |
-| `--name`           | yes      | —                             | short name used elsewhere (`agent-task submit --repo <name>`) |
+| `--name`           | yes      | —                             | short name used elsewhere (`agent-task run --repo <name>`)    |
 | `--url`             | one of   | —                             | mutually exclusive with `--owner`/`--repo`                    |
 | `--owner`/`--repo`  | one of   | —                             | mutually exclusive with `--url`                                |
 | `--default-branch` | no       | `main`                        |                                                                 |
@@ -80,7 +80,7 @@ Flags:
 `creds set` writes the credential file (root-owned, mode `0600`), adds a
 `LoadCredential=<ref>:<path>` line to the unit if one isn't already there, and
 then restarts the daemon itself — this is the operator's own action, so no
-extra confirmation prompt. If tasks are currently `Created` or `Running`, the
+extra confirmation prompt. If tasks are currently `queued` or `running`, the
 restart is blocked and it prints which tasks are in flight; rerun with
 `--force` to restart anyway, or restart manually later
 (`sudo systemctl restart agent-taskd`). If nothing changed (identical
@@ -167,7 +167,7 @@ security allowlist — a task can only target a repo listed here):
 
 ```yaml
 repos:
-  - name: <repo>            # the name used in `agent-task submit --repo <name>`
+  - name: <repo>            # the name used in `agent-task run --repo <name>`
     owner: iQonAi
     repo: <repo>
     default_branch: main
