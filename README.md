@@ -37,8 +37,10 @@ Notion and Linear.
   Go, Python 3, and the agent CLIs) — see `images/README.md`
 - A GitHub **personal access token** (repo-scoped) if you want issue fetch,
   push, and PR creation
-- A model credential for whichever agent you run: `CLAUDE_CODE_OAUTH_TOKEN`
-  or `ANTHROPIC_API_KEY` for Claude Code; `ANTHROPIC_API_KEY` for Pi
+- A model credential for whichever agent you run: a Claude subscription token
+  (from `claude setup-token`) or an Anthropic API key for Claude Code; an
+  Anthropic API key for Pi. You add it with `agent-task accounts add` (see
+  [Agents and accounts](#agents-and-accounts))
 
 ## Install
 
@@ -74,13 +76,15 @@ as yourself, a plain `podman build` is fine.
 ### Running the daemon as a systemd service
 
 `deploy/systemd/agent-taskd.service` is the reference unit: a Unix-socket-only
-daemon (no TCP), secrets delivered via `LoadCredential`, state in
-`/var/lib/agent-task`. It expects:
+daemon (no TCP), repo GitHub tokens delivered via `LoadCredential`, state in
+`/var/lib/agent-task`. Account secrets (model tokens and keys) live in
+`/var/lib/agent-task/secrets`, which only the service user can read (directory
+`0700`, files `0600`). It expects:
 
 - the binary at `/usr/local/bin/agent-task`
 - a config at `/etc/agent-task/config.yaml`
-- credential files under `/etc/agent-task/credentials/` matching each
-  `token_ref` in the config (repo-scoped GitHub tokens, per-agent model keys)
+- credential files under `/etc/agent-task/credentials/` matching each repo
+  `token_ref` in the config (repo-scoped GitHub tokens)
 - an `agent-taskd` service user and an `agentwork` group shared with the
   container-runner user
 
@@ -97,9 +101,11 @@ egress deny-list, credential provisioning).
 
 ## Configuration
 
-`config.yaml` registers the repos and agents the daemon is allowed to act on
-(the registry doubles as the security allowlist — a task can only target a
-repo listed here). Copy `config.example.yaml` and edit:
+`config.yaml` registers the repos the daemon is allowed to act on (the
+registry doubles as the security allowlist — a task can only target a repo
+listed here). Agents and accounts are not in the config; you add them with the
+CLI (see [Agents and accounts](#agents-and-accounts)). Copy
+`config.example.yaml` and edit:
 
 ```yaml
 socket_path: /run/agent-task/agent-task.sock
@@ -120,15 +126,62 @@ image: localhost/agent-task-base:dev
 podman: podman                    # dev; production uses the cross-user wrapper:
                                   #   "sudo -u agentbox /usr/local/sbin/agentbox-podman"
                                   # (the sudoers NOPASSWD rule matches only that path)
-
-agents:
-  claude:
-    auth: subscription             # or api_key
-    token_ref: claude-oauth-token
-  pi:
-    auth: api_key                  # pi has no non-interactive subscription auth
-    token_ref: anthropic-api-key
 ```
+
+An older config can still hold an `agents:` block (each entry names an `auth`
+and a LoadCredential `token_ref`). On its first start with the new store, the
+daemon imports each entry once: `claude` becomes `claude-code`, and the
+LoadCredential secret becomes an attached account named after its
+`token_ref`. After that the daemon ignores the block, and you can delete it.
+
+## Agents and accounts
+
+An **agent** is a built-in coding-agent adapter that the daemon can run:
+`claude-code` (Claude Code) or `pi` (Pi). An **account** is one credential
+with a model provider: a subscription token or an API key. A task runs with
+the one account attached to its agent. All of these commands talk to the
+daemon, which applies each change at once. The daemon does not restart, so
+running tasks keep running; a task that starts after a change uses the new
+account.
+
+```bash
+# enable a built-in agent
+agent-task agents add claude-code
+
+# save an account; the secret comes from a file, or from stdin with -
+agent-task accounts add --auth subscription --token-file ~/.claude-token claude-sub
+printf '%s' "$KEY" | agent-task accounts add --auth api_key --token-file - anthropic-key
+
+# let the agent use the account, then check it
+agent-task agents attach claude-code claude-sub
+agent-task accounts test claude-sub
+
+# list and inspect (names and auth methods only, never secrets)
+agent-task agents list
+agent-task agents get claude-code
+agent-task accounts list
+
+# change a secret, or undo
+agent-task accounts add --auth subscription --replace --token-file ~/.claude-token claude-sub
+agent-task agents detach claude-code claude-sub
+agent-task accounts remove claude-sub
+agent-task agents remove claude-code
+```
+
+- No flag takes a secret as its value, so a secret never shows in shell
+  history or the process list. `--token-file PATH` reads a file, and
+  `--token-file -` reads stdin. The CLI reads stdin only for `-`.
+- A missing or empty secret exits `2`. With `--guided` or `--human` on a real
+  terminal, a missing `--token-file` gives a hidden prompt instead.
+- No command prints a secret. The daemon writes each secret to its private
+  secrets directory and reads it when a task starts.
+- Claude Code takes `subscription` or `api_key`; Pi takes `api_key` only.
+  `attach` refuses an account whose auth method the agent cannot use.
+- `run` does not take an account yet, so an agent with more than one attached
+  account is bad input for `run`; detach all but one.
+- `accounts test` checks that the secret file is present, private and not
+  empty, and that each attached agent can use the account's auth method. It
+  does not call the provider. It exits `1` when a check fails.
 
 ## Usage
 
@@ -150,11 +203,11 @@ per the runbook), run and track tasks:
 agent-task repos
 
 # queue a task against a GitHub issue
-agent-task run --repo agent-task --agent claude --issue 40
+agent-task run --repo agent-task --agent claude-code --issue 40
 # -> prints the task at once: {"id":"...","state":"queued",...}
 
 # or queue free-form work instead of an issue
-agent-task run --repo agent-task --agent claude --task "Add a --verbose flag to ls"
+agent-task run --repo agent-task --agent claude-code --task "Add a --verbose flag to ls"
 
 # list tasks
 agent-task ls
@@ -192,7 +245,7 @@ stderr (`field` is optional); with `--human` it prints one
 | Exit | Meaning | Error codes |
 | ---- | ------- | ----------- |
 | `0` | worked | |
-| `1` | `status` or `run`: the task failed; `repos doctor`: a check failed (stdout lists which) | `task_failed`, `checks_failed` |
+| `1` | `status` or `run`: the task failed; `repos doctor` or `accounts test`: a check failed (stdout lists which) | `task_failed`, `checks_failed` |
 | `2` | bad input: a bad flag or argument, an unknown task ID, or the daemon rejected the request (3xx or 4xx) | `bad_input`, `not_found`, `conflict`, `method_not_allowed` |
 | `3` | the daemon socket could not be reached, or the user has no permission on it | `daemon_unreachable` |
 | `4` | `status` or `run`: the task was cancelled or timed out | `task_cancelled`, `task_timed_out` |
@@ -201,12 +254,14 @@ stderr (`field` is optional); with `--human` it prints one
 `status` and `run` print the task JSON on stdout for exits 0, 1 and 4. A
 queued, running or succeeded task exits 0.
 
-`creds set` exits 0 when it writes the credential but skips the daemon
-restart (tasks are running, or the check was inconclusive). Its JSON then has
+`creds set` is for repo GitHub tokens only, and it restarts the daemon. It
+exits 0 when it writes the credential but skips the daemon restart (tasks are
+running, or the check was inconclusive). Its JSON then has
 `"restart":{"status":"skipped","reason":"..."}`; rerun with `--force` or
 restart the daemon by hand.
 
-The client commands (`repos`, `ls`, `run`, `status`, `events`, `cancel`)
+The client commands (`repos`, `agents`, `accounts`, `ls`, `run`, `status`,
+`events`, `cancel`)
 accept `--socket PATH` to point at a non-default socket (default:
 `/run/agent-task/agent-task.sock`); `serve` takes its socket from the
 config's `socket_path`.
