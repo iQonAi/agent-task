@@ -157,7 +157,9 @@ func (s *Server) handleAccounts(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleAddAccount saves an account and writes its secret to the private
-// secrets directory. A task that starts after this answer reads the new
+// secrets directory. It holds accountsMu from the existence check to the
+// save, and removes the secret file again when a new account cannot be
+// saved. A task that starts after this answer reads the new
 // secret; a task already running keeps the secret it started with.
 func (s *Server) handleAddAccount(w http.ResponseWriter, r *http.Request) {
 	if s.secrets == nil {
@@ -183,6 +185,8 @@ func (s *Server) handleAddAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.accountsMu.Lock()
+	defer s.accountsMu.Unlock()
 	status := http.StatusCreated
 	existing, err := s.store.GetAccount(req.Name)
 	switch {
@@ -207,6 +211,11 @@ func (s *Server) handleAddAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.store.PutAccount(store.Account{Name: req.Name, Auth: req.Auth, SecretFile: req.Name}, req.Replace); err != nil {
+		if status == http.StatusCreated {
+			if rerr := s.secrets.Remove(req.Name); rerr != nil {
+				err = fmt.Errorf("%w (and removing its secret file failed: %v)", err, rerr)
+			}
+		}
 		writeError(w, errorStatus(err), err)
 		return
 	}
@@ -225,6 +234,8 @@ func (s *Server) handleRemoveAccount(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, errNoSecrets)
 		return
 	}
+	s.accountsMu.Lock()
+	defer s.accountsMu.Unlock()
 	acct, err := s.store.GetAccount(r.PathValue("name"))
 	if err != nil {
 		writeError(w, errorStatus(err), err)

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"sync"
 
 	"github.com/iQonAi/agent-task/internal/creds"
 	"github.com/iQonAi/agent-task/internal/store"
@@ -49,11 +50,14 @@ type Submitter interface {
 }
 
 // Server holds what the handlers need. secrets is the private directory that
-// account secrets are written to; nil turns account changes off.
+// account secrets are written to; nil turns account changes off. accountsMu
+// makes account changes take turns, so the secret on disk always belongs to
+// the account row that was saved.
 type Server struct {
-	store   *store.Store
-	sub     Submitter
-	secrets *creds.Dir
+	store      *store.Store
+	sub        Submitter
+	secrets    *creds.Dir
+	accountsMu sync.Mutex
 }
 
 // NewServer returns a server that reads from s, saves tasks through sub, and
