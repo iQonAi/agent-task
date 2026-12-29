@@ -293,3 +293,45 @@ func TestImportConfigAgentsSkipsWithoutCredentialsDirectory(t *testing.T) {
 		t.Fatalf("imported = (%v, %v), want not done", done, err)
 	}
 }
+
+// TestImportConfigAgentsUnknownAgentCountsAsDone imports one good entry and
+// one entry for an unknown agent. The unknown entry can never import, so the
+// import is still marked done, and a second start does not bring back the
+// good agent after it is removed.
+func TestImportConfigAgentsUnknownAgentCountsAsDone(t *testing.T) {
+	credDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(credDir, "claude-oauth-token"), []byte("fake-oauth-token"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CREDENTIALS_DIRECTORY", credDir)
+	st, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer st.Close()
+	secrets := newSecrets(t)
+	agents := map[string]config.AgentConfig{
+		"claude": {Auth: "subscription", TokenRef: "claude-oauth-token"},
+		"ghost":  {Auth: "api_key", TokenRef: "ghost-key"},
+	}
+
+	if err := importConfigAgents(st, secrets, agents); err != nil {
+		t.Fatalf("import: %v", err)
+	}
+	if done, err := st.Imported(configAgentsImport); err != nil || !done {
+		t.Fatalf("imported = (%v, %v), want done", done, err)
+	}
+	if all, err := st.ListAgents(); err != nil || len(all) != 1 || all[0].Name != "claude-code" {
+		t.Fatalf("agents = (%+v, %v), want claude-code only", all, err)
+	}
+
+	if err := st.RemoveAgent("claude-code"); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+	if err := importConfigAgents(st, secrets, agents); err != nil {
+		t.Fatalf("second import: %v", err)
+	}
+	if _, err := st.GetAgent("claude-code"); err == nil {
+		t.Fatal("a second start brought back a removed agent")
+	}
+}

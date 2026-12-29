@@ -18,11 +18,12 @@ const configAgentsImport = "config-agents"
 // store, once. Each entry becomes an enabled agent, with "claude" renamed to
 // "claude-code", and one attached account named after its token_ref. The
 // account secret is the LoadCredential secret of that name, copied into
-// secrets. An entry that cannot be imported (an unknown agent, a token_ref
-// that is not a valid account name, an auth the agent does not support, or
-// no LoadCredential secret) is skipped with a warning. The import is marked
-// done only when every entry was imported; until then each start tries
-// again. Outside systemd, when CREDENTIALS_DIRECTORY is unset, it does
+// secrets. An entry that can never import (an unknown agent, a token_ref
+// that is not a valid account name, or an auth the agent does not support)
+// is skipped with a warning and counts as done. An entry whose secret could
+// not be copied yet (a missing or empty LoadCredential file) is skipped with
+// a warning and keeps the import open, so the next start tries again. The
+// import is marked done when no entry keeps it open. Outside systemd, when CREDENTIALS_DIRECTORY is unset, it does
 // nothing. Once marked done, the store is the source of truth and later
 // starts change nothing.
 func importConfigAgents(st *store.Store, secrets *creds.Dir, agents map[string]config.AgentConfig) error {
@@ -50,7 +51,6 @@ func importConfigAgents(st *store.Store, secrets *creds.Dir, agents map[string]c
 		ag, err := agent.Lookup(name)
 		if err != nil {
 			slog.Warn("import config agents: skipped agent", "agent", key, "error", err)
-			complete = false
 			continue
 		}
 		if err := st.AddAgent(name); err != nil && !errors.Is(err, store.ErrExists) {
@@ -58,12 +58,10 @@ func importConfigAgents(st *store.Store, secrets *creds.Dir, agents map[string]c
 		}
 		if err := store.ValidateAccountName(ac.TokenRef); err != nil {
 			slog.Warn("import config agents: skipped account", "agent", name, "error", err)
-			complete = false
 			continue
 		}
 		if _, err := ag.EnvVar(agent.AuthMethod(ac.Auth)); err != nil {
 			slog.Warn("import config agents: skipped account", "agent", name, "account", ac.TokenRef, "error", err)
-			complete = false
 			continue
 		}
 		if err := importAccount(st, secrets, ac); err != nil {
