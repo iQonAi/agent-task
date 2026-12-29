@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/iQonAi/agent-task/internal/api"
@@ -277,6 +278,20 @@ func TestSubmitErrorTypes(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("agent with two accounts", func(t *testing.T) {
+		addAccount(t, st, s.secrets, "claude-code", "claude-sub", store.AuthSubscription, "fake-oauth-token")
+		addAccount(t, st, s.secrets, "claude-code", "claude-key", store.AuthAPIKey, "fake-api-key")
+		before, _ := st.ListTasks()
+		_, err := s.Submit(api.SubmitRequest{Repo: "agent-task", Agent: "claude-code", Task: "x"})
+		var ve *api.ValidationError
+		if !errors.As(err, &ve) || ve.Field != "agent" || !strings.Contains(ve.Message, "claude-key, claude-sub") {
+			t.Fatalf("err = %#v, want *api.ValidationError on agent naming both accounts", err)
+		}
+		if after, _ := st.ListTasks(); len(after) != len(before) {
+			t.Fatal("a rejected run saved a task")
+		}
+	})
 
 	t.Run("queue full", func(t *testing.T) {
 		if _, err := s.Submit(api.SubmitRequest{Repo: "agent-task", Agent: "mock", Task: "hold the worker"}); err != nil {
