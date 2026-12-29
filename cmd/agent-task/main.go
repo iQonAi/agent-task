@@ -135,7 +135,7 @@ usage:
 	agent-task agents attach NAME ACCOUNT	let an agent use an account
 	agent-task agents detach NAME ACCOUNT	stop an agent using an account
 	agent-task accounts list	list accounts (never their secrets)
-	agent-task accounts add NAME --auth subscription|api_key --token-file PATH|- [--replace] [--guided]	save an account; - reads the secret from stdin
+	agent-task accounts add --auth subscription|api_key --token-file PATH|- [--replace] [--guided] NAME	save an account; flags come before NAME; - reads the secret from stdin
 	agent-task accounts remove NAME	delete an account and its secret
 	agent-task accounts test NAME	check that a task can use an account
 	agent-task ls [--socket PATH]	list tasks
