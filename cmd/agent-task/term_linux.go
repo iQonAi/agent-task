@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"syscall"
 	"unsafe"
 )
@@ -20,7 +21,8 @@ func isTerminal(f *os.File) bool {
 
 // readHidden writes prompt to w and reads one line from the terminal f with
 // echo turned off, then turns echo back on. A failure to turn echo back on
-// is returned as the error.
+// is returned as the error. Ctrl-C at the prompt turns echo back on and
+// exits with status 130, so the terminal is never left without echo.
 func readHidden(f *os.File, w io.Writer, prompt string) (line []byte, err error) {
 	old, err := getTermios(f)
 	if err != nil {
@@ -34,6 +36,24 @@ func readHidden(f *os.File, w io.Writer, prompt string) (line []byte, err error)
 	defer func() {
 		if rerr := setTermios(f, old); rerr != nil && err == nil {
 			err = fmt.Errorf("turn terminal echo back on: %w", rerr)
+		}
+	}()
+	interrupt := make(chan os.Signal, 1)
+	signal.Notify(interrupt, os.Interrupt)
+	done := make(chan struct{})
+	defer func() {
+		signal.Stop(interrupt)
+		close(done)
+	}()
+	go func() {
+		select {
+		case <-interrupt:
+			if err := setTermios(f, old); err != nil {
+				fmt.Fprintf(w, "\nagent-task: turn terminal echo back on: %v\n", err)
+			}
+			fmt.Fprintln(w)
+			os.Exit(130)
+		case <-done:
 		}
 	}()
 	fmt.Fprint(w, prompt)
