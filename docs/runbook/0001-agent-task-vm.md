@@ -720,6 +720,22 @@ install -m 600 /dev/null ~/.claude-token
 cat > ~/.claude-token      # paste, Enter, Ctrl-D
 ```
 
+Today the token becomes an account on the daemon. The daemon writes it to its
+private secrets directory (`/var/lib/agent-task/secrets`, `0700`, files
+`0600`) and reads it when a task starts running, so this needs no daemon
+restart:
+
+```bash
+agent-task agents add claude-code
+agent-task accounts add --auth subscription --token-file ~/.claude-token claude-sub
+agent-task agents attach claude-code claude-sub
+agent-task accounts test claude-sub
+rm ~/.claude-token
+```
+
+For Pi, or Claude Code on API credits, use `--auth api_key` with the
+Anthropic API key. See "Agents and accounts" in the README for every command.
+
 ### Running a task
 
 M3 ran this check with a standalone, in-process `agent-task run`. That mode
@@ -838,15 +854,17 @@ tasks. This is the first milestone the box can develop itself.
 ### Deployment additions
 
 - **Config** (`/etc/agent-task/config.yaml`): `image`, `podman` (the cross-user
-  wrapper), `work_dir` (shared scratch root — see below), and an `agents:` block
-  mapping each agent to an auth method + `token_ref`.
-- **Model credential via LoadCredential** (M5, alongside the GitHub token):
-  ```bash
-  sudo install -m 600 -o root -g root ~/.claude-token \
-    /etc/agent-task/credentials/claude-oauth-token
-  ```
-  and `LoadCredential=claude-oauth-token:...` in the unit; the config
-  `agents.claude.token_ref` names it.
+  wrapper), and `work_dir` (shared scratch root — see below). At M5 the config
+  also had an `agents:` block that mapped each agent to an auth method and a
+  `token_ref`.
+- **Model credential.** At M5 the model token was a LoadCredential file
+  (`/etc/agent-task/credentials/claude-oauth-token`, named by
+  `agents.claude.token_ref`), and changing it restarted the daemon. Today it
+  is an account added with `agent-task accounts add` (see "Model auth" under
+  M3), and no restart happens. On its first start with the account store, the
+  daemon imports the old `agents:` entries and their LoadCredential secrets
+  once (`claude` becomes `claude-code`). After that, delete the `agents:`
+  block, the `claude-oauth-token` LoadCredential line, and its file.
 - **Shared scratch group.** Per-task work dirs can't live under the daemon's
   `0700` StateDirectory (the container uid `agentbox` can't traverse it), so they
   live under a shared root:
@@ -879,8 +897,8 @@ tasks. This is the first milestone the box can develop itself.
 ### Running / observing tasks
 
 ```bash
-agent-task run --repo agent-task --agent claude --task "…"   # → the queued task
-agent-task run --repo agent-task --agent claude --issue N    # issue → prompt
+agent-task run --repo agent-task --agent claude-code --task "…"   # → the queued task
+agent-task run --repo agent-task --agent claude-code --issue N    # issue → prompt
 agent-task ls                                            # recent tasks + state
 agent-task status <id>                                   # state + failure reason
 agent-task events <id>                                   # full audit trail

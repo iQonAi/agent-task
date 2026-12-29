@@ -23,8 +23,8 @@ import (
 // must never use it as stubExit.
 const stubFailExit = 97
 
-// stubScript is the fake agent binary installed on PATH under the adapter's
-// name. It ignores its arguments and stdin, emits the fixture transcript on
+// stubScript is the fake agent binary installed on PATH under the binary
+// name that starts the adapter's command. It ignores its arguments and stdin, emits the fixture transcript on
 // stdout (which the snippet redirects to transcriptPath), and exits the
 // scripted status — enough to drive every branch of the real snippet. Plain
 // `cat` (no `--`): the fixture path is absolute and never dash-prefixed, and
@@ -83,14 +83,13 @@ func runGuardSnippet(t *testing.T, a Agent, fixture string, stubExit int) guardR
 	if err := os.WriteFile(promptPath, []byte("fixture prompt\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(binDir, a.Name()), []byte(stubScript), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
 	transcriptPath := filepath.Join(outDir, "transcript.json")
 	snippet, err := a.Command(AuthAPIKey, promptPath, transcriptPath)
 	if err != nil {
 		t.Fatalf("Command: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(binDir, strings.Fields(snippet)[0]), []byte(stubScript), 0o755); err != nil {
+		t.Fatal(err)
 	}
 
 	// Rebuild the environment with the stub dir first on PATH, dropping the
@@ -216,7 +215,7 @@ var guardCases = map[string][]guardCase{
 	// contract is that the stub's status survives the summary extraction
 	// unchanged — including when extraction succeeds on a good transcript —
 	// and that .result lands in summary.txt (written empty when absent).
-	"claude": {
+	"claude-code": {
 		{
 			name: "ok", fixture: "testdata/claude/ok.json", wantExit: 0,
 			checkSummary: true, wantSummary: "Added the endpoint and updated tests.",
@@ -264,5 +263,5 @@ func TestPiGuardFixtures(t *testing.T) {
 
 func TestClaudeGuardFixtures(t *testing.T) {
 	requireGuardTools(t)
-	runGuardCases(t, Claude(), guardCases["claude"])
+	runGuardCases(t, Claude(), guardCases["claude-code"])
 }

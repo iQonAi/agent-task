@@ -32,8 +32,11 @@ type Config struct {
 	Agents     map[string]AgentConfig `yaml:"agents"`
 }
 
-// AgentConfig is the per-agent auth policy. token_ref names a LoadCredential
-// secret (the model key); the secret itself never appears in config (D3).
+// AgentConfig is a legacy agents: entry. The daemon imports these entries
+// into its agent and account store once, on its first start with that store;
+// after that it ignores them. token_ref names the LoadCredential secret the
+// import copies; the secret itself never appears in config (D3). New agents
+// and accounts are added with the agents and accounts commands instead.
 type AgentConfig struct {
 	Auth     string `yaml:"auth"`      // "subscription" | "api_key"
 	TokenRef string `yaml:"token_ref"` // LoadCredential name for the model credential

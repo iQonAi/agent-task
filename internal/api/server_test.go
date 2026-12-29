@@ -21,7 +21,7 @@ func newTestServer(t *testing.T) *Server {
 		t.Fatalf("open store: %v", err)
 	}
 	t.Cleanup(func() { s.Close() })
-	return NewServer(s, nil)
+	return NewServer(s, nil, nil)
 }
 
 // get issues an in-memory request againstg the route -- no socket, no port.
@@ -147,7 +147,7 @@ func TestSubmitterErrorStatus(t *testing.T) {
 			{http.MethodPost, "/v1/tasks/t9/cancel", ""},
 		} {
 			t.Run(tc.name+" "+call.path, func(t *testing.T) {
-				srv := NewServer(newTestServer(t).store, errSubmitter{err: tc.err})
+				srv := NewServer(newTestServer(t).store, errSubmitter{err: tc.err}, nil)
 				req := httptest.NewRequest(call.method, call.path, strings.NewReader(call.body))
 				rec := httptest.NewRecorder()
 				srv.Handler().ServeHTTP(rec, req)
@@ -176,7 +176,7 @@ func (f okSubmitter) Cancel(string) (store.Task, error) { return f.task, nil }
 // TestSubmitAndCancelReturnTheTask covers POST /v1/tasks, which answers 201
 // with the task, and the cancel route, which answers 200 with the task.
 func TestSubmitAndCancelReturnTheTask(t *testing.T) {
-	srv := NewServer(newTestServer(t).store, okSubmitter{task: store.Task{ID: "t9", State: store.StateQueued}})
+	srv := NewServer(newTestServer(t).store, okSubmitter{task: store.Task{ID: "t9", State: store.StateQueued}}, nil)
 	for _, tc := range []struct {
 		path, body string
 		wantCode   int

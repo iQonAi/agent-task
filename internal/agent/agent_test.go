@@ -6,7 +6,7 @@ import (
 )
 
 func TestLookup(t *testing.T) {
-	for _, name := range []string{"claude", "mock"} {
+	for _, name := range []string{"claude-code", "mock"} {
 		a, err := Lookup(name)
 		if err != nil {
 			t.Fatalf("lookup %q: %v", name, err)
@@ -72,5 +72,15 @@ func TestMockCommandCommits(t *testing.T) {
 		if !strings.Contains(cmd, want) {
 			t.Errorf("mock command missing %q:\n%s", want, cmd)
 		}
+	}
+}
+
+func TestNamesHidesMock(t *testing.T) {
+	got := strings.Join(Names(), ",")
+	if got != "claude-code,pi" {
+		t.Fatalf("Names() = %q, want claude-code,pi", got)
+	}
+	if _, err := Lookup("claude"); err == nil {
+		t.Error("the old name claude still resolves")
 	}
 }

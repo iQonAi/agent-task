@@ -15,7 +15,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -68,6 +67,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		err = runRepos(o, rest[1:])
 	case "creds":
 		err = runCreds(o, rest[1:])
+	case "agents":
+		err = runAgents(o, rest[1:])
+	case "accounts":
+		err = runAccounts(o, rest[1:])
 	case "ls":
 		err = runLs(o, rest[1:])
 	case "run":
@@ -114,6 +117,7 @@ func usage(w io.Writer) {
 
 Output is JSON by default; add --human anywhere (before any --) for readable
 text. --human is reserved: no command uses it for anything else.
+Agent and account changes take effect at once; the daemon does not restart.
 Exit codes: 0 worked, 1 task or check failed, 2 bad input or unknown task, 3 daemon unreachable, 4 cancelled or timed out, 5 internal error.
 
 usage:
@@ -122,10 +126,20 @@ usage:
 	agent-task repos add (--url URL | --owner O --repo R) --name NAME [--default-branch B] [--token-ref REF] [--dry-run]	register a repo in config.yaml
 	agent-task repos remove NAME [--yes]	remove a repo from config.yaml
 	agent-task repos doctor [NAME]	check credential file, unit wiring, and live GitHub access per repo
-	agent-task creds set REF [--from-file PATH] [--force]	write a credential and wire it into the systemd unit
-	agent-task creds list [--config PATH]	show configured credential refs and their status
+	agent-task creds set REF [--from-file PATH] [--force]	write a repo GitHub token and wire it into the systemd unit
+	agent-task creds list [--config PATH]	show the repo token refs and their status
+	agent-task agents list	list enabled agents and their accounts
+	agent-task agents get NAME	show one enabled agent
+	agent-task agents add NAME	enable a built-in agent (claude-code, pi)
+	agent-task agents remove NAME	disable an agent; its accounts stay
+	agent-task agents attach NAME ACCOUNT	let an agent use an account
+	agent-task agents detach NAME ACCOUNT	stop an agent using an account
+	agent-task accounts list	list accounts (never their secrets)
+	agent-task accounts add --auth subscription|api_key --token-file PATH|- [--replace] [--guided] NAME	save an account; flags come before NAME; - reads the secret from stdin
+	agent-task accounts remove NAME	delete an account and its secret
+	agent-task accounts test NAME	check that a task can use an account
 	agent-task ls [--socket PATH]	list tasks
-	agent-task run --repo NAME [--agent claude] (--task TEXT | --issue N) [--socket PATH]	queue a task on the daemon and print it
+	agent-task run --repo NAME [--agent claude-code] (--task TEXT | --issue N) [--socket PATH]	queue a task on the daemon and print it
 	agent-task status ID [--socket PATH]	show a task's state
 	agent-task events ID [--socket PATH]	show a task's audit events
 	agent-task cancel ID [--socket PATH]	cancel a queued or running task
@@ -173,7 +187,7 @@ func runRun(o *output, args []string) error {
 	fs := newFlagSet("run")
 	socket := fs.String("socket", config.DefaultSocketPath, "daemon socket path")
 	repoName := fs.String("repo", "", "registered repo name")
-	agentName := fs.String("agent", "claude", "agent adapter: claude|pi|mock")
+	agentName := fs.String("agent", "claude-code", "enabled agent: claude-code|pi")
 	taskText := fs.String("task", "", "free-form task text")
 	issueNum := fs.Int("issue", 0, "GitHub issue number")
 	if err := o.parseFlagsOnly(fs, args); err != nil {
@@ -961,7 +975,7 @@ func maybeRestart(socketPath string, unitChanged, force bool) restartResult {
 	return restartResult{Status: "restarted"}
 }
 
-// runCredsList shows configured credential refs (names only, never values),
+// runCredsList shows the repo token refs (names only, never values),
 // cross-referenced against the credentials directory and the systemd unit's
 // LoadCredential lines.
 func runCredsList(o *output, args []string) error {
@@ -1003,9 +1017,9 @@ type credsListEntry struct {
 	Status string `json:"status"`
 }
 
-// configTokenRefs collects every token_ref named in config.yaml's repos and
-// agents, deduplicated, repos first (in their config order) then agents
-// (sorted by name for deterministic output).
+// configTokenRefs collects every token_ref named in config.yaml's repos,
+// deduplicated, in config order. Agent model secrets live in the account
+// store, so the legacy agents: refs are left out.
 func configTokenRefs(cfg *config.Config) []string {
 	seen := make(map[string]bool)
 	var refs []string
@@ -1013,18 +1027,6 @@ func configTokenRefs(cfg *config.Config) []string {
 		if r.TokenRef != "" && !seen[r.TokenRef] {
 			seen[r.TokenRef] = true
 			refs = append(refs, r.TokenRef)
-		}
-	}
-	agentNames := make([]string, 0, len(cfg.Agents))
-	for name := range cfg.Agents {
-		agentNames = append(agentNames, name)
-	}
-	sort.Strings(agentNames)
-	for _, name := range agentNames {
-		ref := cfg.Agents[name].TokenRef
-		if ref != "" && !seen[ref] {
-			seen[ref] = true
-			refs = append(refs, ref)
 		}
 	}
 	return refs

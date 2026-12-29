@@ -15,6 +15,7 @@ import (
 	"github.com/iQonAi/agent-task/internal/api"
 	"github.com/iQonAi/agent-task/internal/config"
 	"github.com/iQonAi/agent-task/internal/controller"
+	"github.com/iQonAi/agent-task/internal/creds"
 	"github.com/iQonAi/agent-task/internal/pool"
 	"github.com/iQonAi/agent-task/internal/repo"
 	"github.com/iQonAi/agent-task/internal/runner"
@@ -47,6 +48,14 @@ func Run(ctx context.Context, cfg *config.Config) error {
 		return err
 	}
 
+	secrets, err := creds.NewDir(filepath.Join(cfg.DataDir, "secrets"))
+	if err != nil {
+		return err
+	}
+	if err := importConfigAgents(st, secrets, cfg.Agents); err != nil {
+		return err
+	}
+
 	// Recover tasks left in-flight by a crash/restart: their contexts are
 	// gone, so they cannot resume — fail them so the sweep can reclaim their
 	// worktrees and status is honest, and destroy any orphaned containers
@@ -75,6 +84,7 @@ func Run(ctx context.Context, cfg *config.Config) error {
 	}
 	// Already validated by config.Validate; "" would parse to 0 (no deadline).
 	taskTimeout, _ := time.ParseDuration(cfg.Limits.TaskTimeout)
+	sub := &submitter{cfg: cfg, store: st, secrets: secrets}
 	runFn := func(runCtx context.Context, req controller.Request) (controller.Outcome, error) {
 		// The deadline covers the ENTIRE task (not just the container run), so
 		// a wedged git/gh call cannot hold a worker slot forever (§8.6).
@@ -83,7 +93,11 @@ func Run(ctx context.Context, cfg *config.Config) error {
 			runCtx, cancel = context.WithTimeout(runCtx, taskTimeout)
 			defer cancel()
 		}
-		out, err := controller.Run(runCtx, deps, req)
+		req, err := sub.withAccountSecret(req)
+		var out controller.Outcome
+		if err == nil {
+			out, err = controller.Run(runCtx, deps, req)
+		}
 		if err != nil {
 			// A pipeline error (not a terminal Outcome) must not leave the task
 			// stuck in running: record its terminal state and log the reason.
@@ -100,14 +114,14 @@ func Run(ctx context.Context, cfg *config.Config) error {
 		return out, err
 	}
 	p := pool.New(ctx, runFn, cfg.Limits.MaxConcurrent, 128)
-	sub := &submitter{cfg: cfg, store: st, pool: p}
+	sub.pool = p
 
 	ln, err := listen(cfg.SocketPath)
 	if err != nil {
 		return err
 	}
 
-	srv := &http.Server{Handler: api.NewServer(st, sub).Handler()}
+	srv := &http.Server{Handler: api.NewServer(st, sub, secrets).Handler()}
 
 	// Serve blocks forever, so run it alongside and let either it or ctx end us.
 	// Buffered, so the goroutine can exit even if nobody reads the error.

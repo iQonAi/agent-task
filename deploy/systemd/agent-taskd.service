@@ -37,10 +37,10 @@ StateDirectoryMode=0700
 # One repository-scoped, fine-grained machine-user token per registered repo
 # (D11), named by the config `token_ref`. The machine user is `iQonAi-Bot`; its
 # tokens are minted with the org `iQonAi` as resource owner (see the runbook).
-# Deferred repos add one line each as they join the org; the per-agent model API
-# key (M3) is wired the same way.
+# Deferred repos add one line each as they join the org. Model secrets are not
+# wired here: they are accounts, added with `agent-task accounts add`.
 LoadCredential=gh-token-agent-task:/etc/agent-task/credentials/gh-token-agent-task
-# Per-agent model credential (M5), named by the config agents.<name>.token_ref:
+# Legacy model credential, read once to import config agents: into the account store; drop it after:
 LoadCredential=claude-oauth-token:/etc/agent-task/credentials/claude-oauth-token
 #LoadCredential=gh-token-claude-agent-config:/etc/agent-task/credentials/gh-token-claude-agent-config
 #LoadCredential=gh-token-case-tracker-fc:/etc/agent-task/credentials/gh-token-case-tracker-fc

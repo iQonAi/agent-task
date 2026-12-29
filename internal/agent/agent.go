@@ -8,6 +8,8 @@ package agent
 import (
 	"fmt"
 	"path"
+	"sort"
+	"strings"
 )
 
 // AuthMethod is how an agent authenticates to its model. Subscription uses an
@@ -49,15 +51,31 @@ func summaryPath(transcriptPath string) string {
 // adapter-contract parity suite both consume it, so registering an agent here
 // fails the suite until a matching contract case is added.
 var adapters = map[string]func() Agent{
-	"claude": Claude,
-	"pi":     Pi,
-	"mock":   Mock,
+	"claude-code": Claude,
+	"pi":          Pi,
+	"mock":        Mock,
 }
 
-// Lookup returns the adapter for name, or an error if unknown.
+var hidden = map[string]bool{"mock": true}
+
+// Lookup returns the adapter for name, or an error if unknown. It also finds
+// hidden adapters such as mock.
 func Lookup(name string) (Agent, error) {
 	if newAgent, ok := adapters[name]; ok {
 		return newAgent(), nil
 	}
-	return nil, fmt.Errorf("unknown agent %q", name)
+	return nil, fmt.Errorf("unknown agent %q (built-in agents: %s)", name, strings.Join(Names(), ", "))
+}
+
+// Names returns the built-in adapter names a caller can enable, sorted. It
+// leaves out hidden adapters such as mock, which exists for tests.
+func Names() []string {
+	var names []string
+	for name := range adapters {
+		if !hidden[name] {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	return names
 }

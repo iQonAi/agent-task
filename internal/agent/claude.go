@@ -8,7 +8,7 @@ type claude struct{}
 // Claude returns the Claude Code adapter.
 func Claude() Agent { return claude{} }
 
-func (claude) Name() string { return "claude" }
+func (claude) Name() string { return "claude-code" }
 
 func (claude) EnvVar(method AuthMethod) (string, error) {
 	switch method {

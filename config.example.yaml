@@ -18,12 +18,3 @@ repos:
 # Agent base image and the podman command (the cross-user wrapper on the VM).
 image: localhost/agent-task-base:dev
 podman: "sudo -u agentbox /usr/local/sbin/agentbox-podman"
-
-# Per-agent auth policy. token_ref names a LoadCredential secret (never the key).
-agents:
-  claude:
-    auth: subscription
-    token_ref: claude-oauth-token
-  pi:
-    auth: api_key # pi has no non-interactive subscription auth; key is ANTHROPIC_API_KEY
-    token_ref: anthropic-api-key
