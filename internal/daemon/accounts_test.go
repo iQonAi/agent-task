@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -61,8 +62,8 @@ func mockAccount(t *testing.T, st *store.Store) *creds.Dir {
 }
 
 // TestClaudeCodeAndPiRunWithStoreAccounts submits a task for each real
-// adapter and checks that the pool gets the adapter, the auth method and the
-// secret of the account attached in the store.
+// adapter and checks that, when the task starts running, it gets the adapter,
+// the auth method and the secret of the account attached in the store.
 func TestClaudeCodeAndPiRunWithStoreAccounts(t *testing.T) {
 	t.Setenv("CREDENTIALS_DIRECTORY", "")
 	st, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
@@ -71,8 +72,13 @@ func TestClaudeCodeAndPiRunWithStoreAccounts(t *testing.T) {
 	}
 	defer st.Close()
 
+	var s *submitter
 	got := make(chan controller.Request, 2)
 	p := pool.New(context.Background(), func(_ context.Context, req controller.Request) (controller.Outcome, error) {
+		req, err := s.withAccountSecret(req)
+		if err != nil {
+			t.Errorf("account secret: %v", err)
+		}
 		got <- req
 		return controller.Outcome{}, nil
 	}, 1, 4)
@@ -84,7 +90,7 @@ func TestClaudeCodeAndPiRunWithStoreAccounts(t *testing.T) {
 		Limits:  config.Limits{MaxConcurrent: 1, TaskTimeout: "30m"},
 		Repos:   []config.Repo{{Name: "agent-task", Owner: "iQonAi", Repo: "agent-task", DefaultBranch: "main", TokenRef: "gh"}},
 	}
-	s := &submitter{cfg: cfg, store: st, pool: p, secrets: secrets}
+	s = &submitter{cfg: cfg, store: st, pool: p, secrets: secrets}
 
 	cases := []struct {
 		agent  string
@@ -109,11 +115,13 @@ func TestClaudeCodeAndPiRunWithStoreAccounts(t *testing.T) {
 	}
 }
 
-// TestAccountChangeKeepsTaskRunning starts a task, then adds an account and
-// replaces the running task's account secret through the daemon API. The
-// same daemon serves every call, so nothing restarts; the running task keeps
-// running with the secret it started with, ends succeeded, and the next task
-// gets the new secret.
+// TestAccountChangeKeepsTaskRunning starts one task and queues a second,
+// then adds an account and replaces the mock account's secret through the
+// daemon API. The same daemon serves every call, so nothing restarts. The
+// running task keeps running with the secret it started with and ends
+// succeeded; the queued task reads the secret when it starts, so it gets the
+// new one. A task still queued when its account is removed fails at start,
+// with a reason that holds no secret.
 func TestAccountChangeKeepsTaskRunning(t *testing.T) {
 	st, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
@@ -121,10 +129,16 @@ func TestAccountChangeKeepsTaskRunning(t *testing.T) {
 	}
 	defer st.Close()
 
+	var sub *submitter
 	started := make(chan controller.Request, 2)
 	release := make(chan struct{})
 	ctx, cancel := context.WithCancel(context.Background())
 	p := pool.New(ctx, func(runCtx context.Context, req controller.Request) (controller.Outcome, error) {
+		req, err := sub.withAccountSecret(req)
+		if err != nil {
+			_ = st.UpdateTaskState(req.TaskID, store.StateFailed, err.Error())
+			return controller.Outcome{}, err
+		}
 		_ = st.UpdateTaskState(req.TaskID, store.StateRunning, "")
 		started <- req
 		select {
@@ -136,7 +150,7 @@ func TestAccountChangeKeepsTaskRunning(t *testing.T) {
 		return controller.Outcome{State: store.StateSucceeded}, nil
 	}, 1, 4)
 	defer func() { cancel(); p.WaitTimeout(5 * time.Second) }()
-	_, c := lifecycleDaemon(t, st, p)
+	sub, c := lifecycleDaemon(t, st, p)
 
 	first, err := c.Submit("agent-task", "mock", "long task", 0)
 	if err != nil {
@@ -145,6 +159,10 @@ func TestAccountChangeKeepsTaskRunning(t *testing.T) {
 	req := <-started
 	if req.AuthValue != mockSecret {
 		t.Fatal("first task did not get the account secret")
+	}
+	second, err := c.Submit("agent-task", "mock", "queued task", 0)
+	if err != nil || second.State != store.StateQueued {
+		t.Fatalf("submit second = (%+v, %v), want queued", second, err)
 	}
 
 	if _, err := c.AddAccount(api.AddAccountRequest{Name: "spare", Auth: store.AuthAPIKey, Secret: "fake-spare-secret"}); err != nil {
@@ -157,17 +175,23 @@ func TestAccountChangeKeepsTaskRunning(t *testing.T) {
 
 	release <- struct{}{}
 	waitState(t, st, first.ID, store.StateSucceeded)
-
-	second, err := c.Submit("agent-task", "mock", "next task", 0)
-	if err != nil {
-		t.Fatalf("submit after the change: %v", err)
-	}
 	req = <-started
 	if req.TaskID != second.ID || req.AuthValue != "fake-mock-secret-v2" {
-		t.Fatal("next task did not get the replaced secret")
+		t.Fatal("the queued task did not get the replaced secret when it started")
+	}
+	third, err := c.Submit("agent-task", "mock", "queued before removal", 0)
+	if err != nil || third.State != store.StateQueued {
+		t.Fatalf("submit third = (%+v, %v), want queued", third, err)
+	}
+	if _, err := c.RemoveAccount(mockAccountName); err != nil {
+		t.Fatalf("remove account: %v", err)
 	}
 	release <- struct{}{}
 	waitState(t, st, second.ID, store.StateSucceeded)
+	waitState(t, st, third.ID, store.StateFailed)
+	if task, _ := st.GetTask(third.ID); strings.Contains(task.FailureReason, "fake-mock-secret") {
+		t.Fatal("failure reason holds a secret")
+	}
 }
 
 // waitState waits up to 5s for task id to reach state.

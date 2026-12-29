@@ -250,11 +250,7 @@ func TestCancelBeforeEnqueue(t *testing.T) {
 		t.Fatalf("cancel = (%+v, %v), want cancelled before start", got, err)
 	}
 
-	acct, err := st.GetAccount(mockAccountName)
-	if err != nil {
-		t.Fatalf("get account: %v", err)
-	}
-	if err := sub.enqueue("t-gap", api.SubmitRequest{Repo: "agent-task", Agent: "mock", Task: "x"}, &sub.cfg.Repos[0], agent.Mock(), acct); err != nil {
+	if err := sub.enqueue("t-gap", api.SubmitRequest{Repo: "agent-task", Agent: "mock", Task: "x"}, &sub.cfg.Repos[0], agent.Mock()); err != nil {
 		t.Fatalf("enqueue: %v", err)
 	}
 	if found, _ := p.Cancel("t-gap"); found {

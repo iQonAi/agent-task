@@ -84,6 +84,7 @@ func Run(ctx context.Context, cfg *config.Config) error {
 	}
 	// Already validated by config.Validate; "" would parse to 0 (no deadline).
 	taskTimeout, _ := time.ParseDuration(cfg.Limits.TaskTimeout)
+	sub := &submitter{cfg: cfg, store: st, secrets: secrets}
 	runFn := func(runCtx context.Context, req controller.Request) (controller.Outcome, error) {
 		// The deadline covers the ENTIRE task (not just the container run), so
 		// a wedged git/gh call cannot hold a worker slot forever (§8.6).
@@ -92,7 +93,11 @@ func Run(ctx context.Context, cfg *config.Config) error {
 			runCtx, cancel = context.WithTimeout(runCtx, taskTimeout)
 			defer cancel()
 		}
-		out, err := controller.Run(runCtx, deps, req)
+		req, err := sub.withAccountSecret(req)
+		var out controller.Outcome
+		if err == nil {
+			out, err = controller.Run(runCtx, deps, req)
+		}
 		if err != nil {
 			// A pipeline error (not a terminal Outcome) must not leave the task
 			// stuck in running: record its terminal state and log the reason.
@@ -109,7 +114,7 @@ func Run(ctx context.Context, cfg *config.Config) error {
 		return out, err
 	}
 	p := pool.New(ctx, runFn, cfg.Limits.MaxConcurrent, 128)
-	sub := &submitter{cfg: cfg, store: st, pool: p, secrets: secrets}
+	sub.pool = p
 
 	ln, err := listen(cfg.SocketPath)
 	if err != nil {

@@ -141,8 +141,11 @@ An **agent** is a built-in coding-agent adapter that the daemon can run:
 with a model provider: a subscription token or an API key. A task runs with
 the one account attached to its agent. All of these commands talk to the
 daemon, which applies each change at once. The daemon does not restart, so
-running tasks keep running; a task that starts after a change uses the new
-account.
+running tasks keep running. A task looks up its agent's account and reads the
+secret when it starts running, not when it is queued. So a task that is still
+in the queue uses the account as it is when it starts: a replaced secret is
+used, and a removed or detached account makes the task fail at start. A task
+that is already running keeps the secret it started with.
 
 ```bash
 # enable a built-in agent
@@ -174,7 +177,7 @@ agent-task agents remove claude-code
 - A missing or empty secret exits `2`. With `--guided` or `--human` on a real
   terminal, a missing `--token-file` gives a hidden prompt instead.
 - No command prints a secret. The daemon writes each secret to its private
-  secrets directory and reads it when a task starts.
+  secrets directory and reads it when a task starts running.
 - Claude Code takes `subscription` or `api_key`; Pi takes `api_key` only.
   `attach` refuses an account whose auth method the agent cannot use.
 - `run` does not take an account yet, so an agent with more than one attached

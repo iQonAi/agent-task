@@ -722,7 +722,8 @@ cat > ~/.claude-token      # paste, Enter, Ctrl-D
 
 Today the token becomes an account on the daemon. The daemon writes it to its
 private secrets directory (`/var/lib/agent-task/secrets`, `0700`, files
-`0600`) and reads it when a task starts, so this needs no daemon restart:
+`0600`) and reads it when a task starts running, so this needs no daemon
+restart:
 
 ```bash
 agent-task agents add claude-code

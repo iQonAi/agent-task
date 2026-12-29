@@ -159,8 +159,9 @@ func (s *Server) handleAccounts(w http.ResponseWriter, r *http.Request) {
 // handleAddAccount saves an account and writes its secret to the private
 // secrets directory. It holds accountsMu from the existence check to the
 // save, and removes the secret file again when a new account cannot be
-// saved. A task that starts after this answer reads the new
-// secret; a task already running keeps the secret it started with.
+// saved. Each task reads its account secret when it starts running, so a
+// task that starts running after this answer, queued tasks included, uses
+// the new secret; a task already running keeps the secret it started with.
 func (s *Server) handleAddAccount(w http.ResponseWriter, r *http.Request) {
 	if s.secrets == nil {
 		writeError(w, http.StatusServiceUnavailable, errNoSecrets)

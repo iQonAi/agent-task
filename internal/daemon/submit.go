@@ -22,8 +22,9 @@ import (
 
 // submitter checks an API submission, saves it as a queued task, and
 // enqueues it on the pool. It resolves secrets host-side (D3): the GitHub
-// token from LoadCredential, and the model secret of the agent's account
-// from secrets, read when the task starts. It implements api.Submitter. mu
+// token from LoadCredential when the task is queued, and the model secret of
+// the agent's account from secrets when the task starts running (see
+// withAccountSecret). It implements api.Submitter. mu
 // makes enqueueing a task and cancelling one take turns, so a cancel that
 // lands before the task reaches the pool still stops it.
 type submitter struct {
@@ -62,8 +63,7 @@ func (s *submitter) Submit(sr api.SubmitRequest) (store.Task, error) {
 	if err != nil {
 		return store.Task{}, &api.ValidationError{Field: "agent", Message: err.Error()}
 	}
-	acct, err := s.agentAccount(sr.Agent)
-	if err != nil {
+	if _, err := s.agentAccount(sr.Agent); err != nil {
 		return store.Task{}, err
 	}
 
@@ -99,7 +99,7 @@ func (s *submitter) Submit(sr api.SubmitRequest) (store.Task, error) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.enqueue(taskID, sr, rc, ag, acct); err != nil {
+	if err := s.enqueue(taskID, sr, rc, ag); err != nil {
 		if uerr := s.store.UpdateTaskState(taskID, store.StateFailed, err.Error()); uerr != nil {
 			return store.Task{}, fmt.Errorf("task %s could not start (%v) and could not be marked failed: %w", taskID, err, uerr)
 		}
@@ -133,12 +133,11 @@ func (s *submitter) agentAccount(name string) (store.Account, error) {
 	}
 }
 
-// enqueue resolves the task's secrets, creates its work dir, and puts it on
-// the pool. It reads the account secret now, so a secret added or changed
-// after the daemon started is used without a restart. It does nothing for a
-// task that was cancelled before it got here. An error means the task will
-// never run. The caller holds s.mu.
-func (s *submitter) enqueue(taskID string, sr api.SubmitRequest, rc *config.Repo, ag agent.Agent, acct store.Account) error {
+// enqueue resolves the task's GitHub token, creates its work dir, and puts
+// it on the pool. The account secret is read later, when the task starts
+// running. It does nothing for a task that was cancelled before it got here.
+// An error means the task will never run. The caller holds s.mu.
+func (s *submitter) enqueue(taskID string, sr api.SubmitRequest, rc *config.Repo, ag agent.Agent) error {
 	task, err := s.store.GetTask(taskID)
 	if err != nil {
 		return err
@@ -148,10 +147,6 @@ func (s *submitter) enqueue(taskID string, sr api.SubmitRequest, rc *config.Repo
 	}
 
 	ghToken, _, err := creds.Get(rc.TokenRef)
-	if err != nil {
-		return err
-	}
-	modelToken, err := s.secrets.Read(acct.SecretFile)
 	if err != nil {
 		return err
 	}
@@ -183,11 +178,32 @@ func (s *submitter) enqueue(taskID string, sr api.SubmitRequest, rc *config.Repo
 		RepoURL:  fmt.Sprintf("https://github.com/%s/%s.git", rc.Owner, rc.Repo),
 		Owner:    rc.Owner, Repo: rc.Repo, DefaultBranch: rc.DefaultBranch,
 		IssueNumber: sr.Issue, GitHubToken: ghToken,
-		Prompt: prompt.Input{Task: sr.Task},
-		Agent:  ag, AuthMethod: agent.AuthMethod(acct.Auth), AuthValue: modelToken,
+		Prompt:  prompt.Input{Task: sr.Task},
+		Agent:   ag,
 		WorkDir: workDir,
 		Limits:  controller.Limits{CPUs: "2", MemoryMB: 2048, PidsLimit: 256, Timeout: timeout},
 	})
+}
+
+// withAccountSecret returns req with the auth method and secret of the one
+// account attached to req's agent, looked up and read now. The daemon calls
+// it when a task starts running, so a task that waited in the queue uses its
+// account as it is at that moment: replaced, detached or removed accounts
+// take effect, with no restart. A task already running keeps the secret it
+// started with. An error means the task cannot start; it never holds the
+// secret.
+func (s *submitter) withAccountSecret(req controller.Request) (controller.Request, error) {
+	acct, err := s.agentAccount(req.Agent.Name())
+	if err != nil {
+		return req, err
+	}
+	secret, err := s.secrets.Read(acct.SecretFile)
+	if err != nil {
+		return req, err
+	}
+	req.AuthMethod = agent.AuthMethod(acct.Auth)
+	req.AuthValue = secret
+	return req, nil
 }
 
 // Cancel stops a queued or running task and returns it. A running task ends
